@@ -119,16 +119,16 @@ def generate_next(model, attention_mask, input_ids, user_id):
     return ids, scores
 
 
-def validate_pilot(config, parent):
+def validate_pilot(config, parent, *, modes=MODES, predictor='item_decoder', trial_prefix='item'):
     reference = json.loads((parent / 'run-manifest.json').read_text())['config']
     shared = ('generator', 'training', 'data', 'evaluation', 'execution', 'expected_raw_case_sha256',
               'targets_per_user', 'quantizer', 'quantizer_seed')
-    expected = [dict(id=f'item_{mode}_d4_101', predictor='item_decoder', history_mode=mode, seed=101,
-                     decoder_window=None, physical_batch_size=16) for mode in MODES]
+    expected = [dict(id=f'{trial_prefix}_{mode}_d4_101', predictor=predictor, history_mode=mode, seed=101,
+                     decoder_window=None, physical_batch_size=16) for mode in modes]
     if (any(config[key] != reference[key] for key in shared) or config['trials'] != expected
             or config['seed'] != 101 or config['generator_seeds'] != [101]
             or reference['training']['max_epochs'] != 30):
-        raise ValueError('Expected three seed-101 item-Decoder pilots on the pinned 30-epoch Last-16 protocol')
+        raise ValueError('Expected the registered seed-101 trials on the pinned 30-epoch Last-16 protocol')
     baseline = json.loads((parent / 'trials/full_decoder_101/trial-result.json').read_text())
     selection = baseline['selection']
     if (baseline['trial'] != 'full_decoder_101' or baseline['seed'] != 101 or baseline['window'] is not None

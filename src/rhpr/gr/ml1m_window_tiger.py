@@ -242,7 +242,8 @@ def run_trial(trial, plan):
     sasrec = trial.get('predictor') == 'sasrec'
     full_decoder = trial.get('predictor') == 'full_decoder'
     item_decoder = trial.get('predictor') == 'item_decoder'
-    causal_decoder = full_decoder or item_decoder
+    factorized = trial.get('predictor') == 'factorized_decoder'
+    causal_decoder = full_decoder or item_decoder or factorized
     trial_config = {**config, 'active_trial': trial, 'seed': seed,
                     'training': {**config['training'], 'physical_batch_size': trial['physical_batch_size']}}
     block_size = trial.get('targets_per_block', TARGETS_PER_USER)
@@ -298,6 +299,11 @@ def run_trial(trial, plan):
 
             model = build_item_decoder(sids, trial_config['generator'], seed, plan['source'], trial['history_mode'])
             loss_fn = item_decoder_loss
+        elif factorized:
+            from rhpr.gr.yambda_factorized_decoder import build_factorized_decoder, factorized_loss
+
+            model = build_factorized_decoder(sids, trial_config['generator'], seed, plan['source'], trial['history_mode'])
+            loss_fn = factorized_loss
         else:
             model = build_full_decoder(sids, trial_config['generator'], seed, plan['source'])
             loss_fn = full_decoder_loss
@@ -362,6 +368,11 @@ def run_trial(trial, plan):
             forward.update(decoder_positions=cpu_batch['input_ids'].shape[1] // SID_LEVELS + block_size,
                            history_mode=trial['history_mode'],
                            history_passes=SID_LEVELS if trial['history_mode'] == 'residual' else 1)
+        if factorized:
+            history_positions = cpu_batch['input_ids'].shape[1] // SID_LEVELS + block_size
+            forward.update(decoder_positions=history_positions, global_item_positions=history_positions,
+                           global_layers=3, local_layers=1, local_sid_positions=SID_LEVELS,
+                           history_mode=trial['history_mode'])
     _write(output / 'forward-flops.json', forward)
     model.to('cuda:0')
     torch.cuda.reset_peak_memory_stats()
@@ -415,6 +426,11 @@ def run_trial(trial, plan):
                         user_ids=test[1], target_item_ids=test[2], **{prediction_key: predictions})
     test_report = dict(metrics=metrics, epoch=selection['best_epoch'],
                        checkpoint_sha256=file_sha256(output / 'generator-best.pt'))
+    if factorized:
+        from rhpr.gr.yambda_factorized_decoder import score_target_levels
+
+        test_report['teacher_forced_nll_by_level'] = score_target_levels(
+            model, test, sids, config['training']['evaluation_batch_size'], 'cuda:0')
     _write(output / 'test-metrics.json', test_report)
     result = dict(trial=trial['id'], seed=seed, window=window, initial_state_sha256=initial,
                   selection=selection, forward=forward, timing=timing, test=test_report)
@@ -424,6 +440,8 @@ def run_trial(trial, plan):
         result['tail_views'] = evaluate_window_tails(
             model, index, dict(validation=validation, test=test), output,
             config['training']['evaluation_batch_size'], 'cuda:0')
+    elif factorized:
+        result['initialization_group'] = f'factorized_d4_{seed}'
     elif last16:
         result['initialization_group'] = trial['id']
     elif config.get('decoder_depth_replication'):
@@ -707,6 +725,12 @@ def run(config, output):
             from rhpr.gr.yambda_item_decoder import validate_pilot as validate_item_decoder_pilot
 
             baseline = validate_item_decoder_pilot(config, parent)
+        elif config.get('factorized_decoder_pilot'):
+            from rhpr.gr.yambda_factorized_decoder import MODES
+            from rhpr.gr.yambda_item_decoder import validate_pilot
+
+            baseline = validate_pilot(config, parent, modes=MODES, predictor='factorized_decoder',
+                                      trial_prefix='factorized')
         elif 'continuation_parent' in config:
             ablation_parent = locate_parent(config['continuation_parent'])
             if config.get('frozen_encoder_pilot'):
@@ -800,7 +824,7 @@ def run(config, output):
     if frozen_yambda and not resume_trials:
         results = {baseline['trial']: baseline, **summary['results']}
         report = dict(control=baseline['trial'], results=results)
-        if config.get('item_decoder_pilot'):
+        if config.get('item_decoder_pilot') or config.get('factorized_decoder_pilot'):
             from rhpr.gr.yambda_item_decoder import compare_predictions
 
             report['test_cohorts'] = compare_predictions(results, config, parent, output)
