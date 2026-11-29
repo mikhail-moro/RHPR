@@ -17,9 +17,10 @@ class YambdaPrefillTest(unittest.TestCase):
 
         if __version__ != '5.22.1':
             self.skipTest('Requires pinned Transformers')
+        from rhpr.gr.yambda_dual_attention import serialise_attention
         from rhpr.gr.yambda_prefill_finetune import PREFILL_ROUTES, prefill_mask, target_states, target_tape
 
-        config = T5Config(d_model=8, d_kv=4, d_ff=16, num_heads=2, num_layers=2, dropout_rate=0.0,
+        config = T5Config(d_model=8, d_kv=4, d_ff=16, num_heads=6, num_layers=4, dropout_rate=0.0,
                           is_decoder=True, is_encoder_decoder=False, attn_implementation='sdpa')
 
         class Decoder(nn.Module):
@@ -45,16 +46,28 @@ class YambdaPrefillTest(unittest.TestCase):
         targets = torch.tensor([[[0, 1, 2, 3], [4, 5, 6, 7]], [[0, 1, 5, 2], [5, 6, 7, 0]]])
         batch = dict(input_ids=ids, attention_mask_encoder=ids.ge(0).long(), future_ids=targets,
                      user_id=torch.tensor([[0], [1]]))
-        with torch.inference_mode():
+
+        def check_route(route):
             tape, observed = target_tape(model, batch)
+            trained = target_states(model, batch, **route)
+            for offset, end in enumerate((tape.shape[1] - 4, tape.shape[1])):
+                available = observed[:, :end]
+                mask = prefill_mask(available, end, **route, dense_boundary=False)
+                positions = torch.arange(end)
+                mask[:, :, -4:] = available[:, None, None, :].bool() & (positions[-4:, None] >= positions)
+                expected, _ = model.decoder(tape[:, :end], mask, False, None)
+                torch.testing.assert_close(trained[:, offset], expected[:, -4:])
+
+        with torch.inference_mode():
             for window, same_level in PREFILL_ROUTES.values():
                 with self.subTest(window=window, same_level=same_level):
-                    route = dict(window_items=window, same_level=same_level)
-                    trained = target_states(model, batch, **route)
-                    for offset, end in enumerate((tape.shape[1] - 4, tape.shape[1])):
-                        available = observed[:, :end]
-                        mask = prefill_mask(available, end, **route, dense_boundary=False)
-                        positions = torch.arange(end)
-                        mask[:, :, -4:] = available[:, None, None, :].bool() & (positions[-4:, None] >= positions)
-                        expected, _ = model.decoder(tape[:, :end], mask, False, None)
-                        torch.testing.assert_close(trained[:, offset], expected[:, -4:])
+                    check_route(dict(window_items=window, same_level=same_level))
+            route = dict(window_items=1, same_level=True, split_heads=True)
+            mask = prefill_mask(torch.ones((1, 14), dtype=torch.bool), 14, **route)
+            self.assertEqual(torch.where(mask[0, 0, 8])[0].tolist(), [0, 1, 6, 7, 8])
+            self.assertEqual(torch.where(mask[0, 3, 8])[0].tolist(), [0, 1, 4, 8])
+            check_route(route)
+        serialise_attention(model)
+        model.decoder.eval()
+        with torch.inference_mode():
+            check_route(route)

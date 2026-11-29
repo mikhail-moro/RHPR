@@ -728,6 +728,9 @@ def run(config, output):
             if config.get('prefill_finetune'):
                 from rhpr.gr.yambda_prefill_finetune import TRIALS
 
+                if config.get('dual_attention_pilot'):
+                    from rhpr.gr.yambda_dual_attention import TRIALS
+
                 finetune_checkpoint = validate_finetune(config, weight_source, trials=TRIALS,
                                                         predictor='d4_prefill_finetune')
             else:
