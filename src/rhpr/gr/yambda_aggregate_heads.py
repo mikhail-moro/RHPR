@@ -6,15 +6,30 @@ from torch.nn import functional as F
 from rhpr.gr.yambda_dual_attention import clamp_fp16
 
 
-AGGREGATE_TRIALS = ('avg_item_heads_d4_101', 'concat_item_heads_d4_101')
+AGGREGATE_TRIALS = {
+    'avg_item_heads_d4_101': 'avg',
+    'mlp_item_heads_d4_101': 'mlp',
+    'avg_residual_item_heads_d4_101': 'avg_residual',
+}
 
 
-def enable_concat_residual(model):
+def enable_summary_mlp(model, *, residual):
     dim = model.decoder.decoder.config.d_model
     model.sid_summary_mlp = nn.Sequential(nn.Linear(4 * dim, dim), nn.GELU(), nn.Linear(dim, dim))
-    # Begin at Avg and let the ordered concatenation learn a correction.
-    nn.init.zeros_(model.sid_summary_mlp[-1].weight)
-    nn.init.zeros_(model.sid_summary_mlp[-1].bias)
+    model.sid_summary_residual = residual
+    if residual:
+        # Begin at Avg and let the ordered concatenation learn a correction.
+        nn.init.zeros_(model.sid_summary_mlp[-1].weight)
+        nn.init.zeros_(model.sid_summary_mlp[-1].bias)
+
+
+def pool_items(model, item_states):
+    if not hasattr(model, 'sid_summary_mlp'):
+        return item_states.mean(dim=2)
+    pooled = model.sid_summary_mlp(item_states.flatten(-2))
+    if model.sid_summary_residual:
+        pooled = item_states.mean(dim=2) + pooled
+    return pooled
 
 
 def prefill_plan(observed, attention):
@@ -60,9 +75,7 @@ def aggregate_cache(model, tape, observed):
         # Keep token-wise K/V available to the full readout at every layer.
         cache.update(key, value, layer_index)
         item_states = normalized[:, 2:2 + complete_codes].reshape(batch, complete_codes // 4, 4, dim)
-        summaries = item_states.mean(dim=2)
-        if hasattr(model, 'sid_summary_mlp'):
-            summaries = summaries + model.sid_summary_mlp(item_states.flatten(-2))
+        summaries = pool_items(model, item_states)
         summary_shape = (batch, complete_codes // 4, 2, head_width)
         summary_key, summary_value = (F.linear(summaries, linear.weight[:2 * head_width]).reshape(summary_shape).transpose(1, 2)
                                       for linear in (attention.k, attention.v))

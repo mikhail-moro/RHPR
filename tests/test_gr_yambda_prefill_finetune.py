@@ -17,7 +17,7 @@ class YambdaPrefillTest(unittest.TestCase):
 
         if __version__ != '5.22.1':
             self.skipTest('Requires pinned Transformers')
-        from rhpr.gr.yambda_aggregate_heads import aggregate_cache, aggregate_prefill, enable_concat_residual
+        from rhpr.gr.yambda_aggregate_heads import aggregate_cache, aggregate_prefill, enable_summary_mlp
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES, serialise_attention
         from rhpr.gr.yambda_prefill_finetune import PREFILL_ROUTES, prefill_mask, target_states, target_tape
 
@@ -91,9 +91,12 @@ class YambdaPrefillTest(unittest.TestCase):
                     self.assertFalse(fixed_mask.triu(1).any())
                     check_route(fixed)
             avg = check_summary_readout()
-        enable_concat_residual(model)
+        enable_summary_mlp(model, residual=True)
         with torch.inference_mode():
             torch.testing.assert_close(avg, check_summary_readout())
+        enable_summary_mlp(model, residual=False)
+        with torch.inference_mode():
+            self.assertFalse(torch.equal(avg, check_summary_readout()))
         serialise_attention(model)
         model.decoder.eval()
         with torch.inference_mode():

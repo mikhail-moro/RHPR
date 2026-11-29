@@ -182,12 +182,13 @@ def run_trial(trial, plan):
             head_levels = LEVEL_HEAD_ROUTES[trial['id']]
             initial_details['head_key_levels'] = head_levels
         else:
-            from rhpr.gr.yambda_aggregate_heads import AGGREGATE_TRIALS, aggregate_cache, aggregate_prefill, enable_concat_residual
+            from rhpr.gr.yambda_aggregate_heads import AGGREGATE_TRIALS, aggregate_cache, aggregate_prefill, enable_summary_mlp
 
-            architecture = 'avg_item_heads' if trial['id'] == AGGREGATE_TRIALS[0] else 'concat_item_heads'
-            if architecture == 'concat_item_heads':
-                enable_concat_residual(model)
-            initial_details.update(aggregate_head_count=2, raw_key_levels=(0, 1, 2, 3))
+            pooling = AGGREGATE_TRIALS[trial['id']]
+            architecture = f'{pooling}_item_heads'
+            if pooling != 'avg':
+                enable_summary_mlp(model, residual=pooling == 'avg_residual')
+            initial_details.update(aggregate_head_count=2, raw_key_levels=(0, 1, 2, 3), pooling=pooling)
             history_cache, history_prefill = aggregate_cache, aggregate_prefill
     elif split_heads:
         from rhpr.gr.yambda_dual_attention import TRIALS as DUAL_TRIALS, serialise_attention

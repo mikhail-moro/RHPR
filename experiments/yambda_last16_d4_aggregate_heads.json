@@ -157,7 +157,14 @@
       "physical_batch_size": 16
     },
     {
-      "id": "concat_item_heads_d4_101",
+      "id": "mlp_item_heads_d4_101",
+      "predictor": "d4_dual_attention",
+      "seed": 101,
+      "decoder_window": null,
+      "physical_batch_size": 16
+    },
+    {
+      "id": "avg_residual_item_heads_d4_101",
       "predictor": "d4_dual_attention",
       "seed": 101,
       "decoder_window": null,
