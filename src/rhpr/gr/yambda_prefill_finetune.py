@@ -69,19 +69,23 @@ def target_tape(model, batch):
     return embed_prefix(model, codes, observed, batch['user_id'])
 
 
-def target_states(model, batch, *, window_items, same_level, split_heads=False, head_levels=None):
+def target_states(model, batch, *, window_items, same_level, split_heads=False, head_levels=None,
+                  history_cache=None):
     """Share sparse history; each target has its own four dense causal queries."""
     tape, observed = target_tape(model, batch)
     _, length, hidden = tape.shape
     target_queries = batch['future_ids'].shape[1] * SID_LEVELS
     # Build historical K/V once, with no dense boundary in the shared branch.
     # Every target would see a different boundary in autoregressive inference.
-    _, cache = model.decoder(sequence_embedding=tape,
-                             attention_mask=prefill_mask(observed, length, window_items=window_items, same_level=same_level,
-                                                         dense_boundary=False, split_heads=split_heads,
-                                                         head_levels=head_levels),
-                             encoder_output=None, encoder_attention_mask=None,
-                             use_cache=True, past_key_values=None)
+    if history_cache is None:
+        _, cache = model.decoder(sequence_embedding=tape,
+                                 attention_mask=prefill_mask(observed, length, window_items=window_items, same_level=same_level,
+                                                             dense_boundary=False, split_heads=split_heads,
+                                                             head_levels=head_levels),
+                                 encoder_output=None, encoder_attention_mask=None,
+                                 use_cache=True, past_key_values=None)
+    else:
+        cache = history_cache(model, tape, observed)
 
     positions = torch.arange(length, device=tape.device)
     query_positions = positions[-target_queries:]
@@ -109,9 +113,9 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     return current.reshape(tape.shape[0], -1, SID_LEVELS, hidden)
 
 
-def training_loss(model, batch, *, window_items, same_level, split_heads=False, head_levels=None):
+def training_loss(model, batch, *, window_items, same_level, split_heads=False, head_levels=None, history_cache=None):
     states = target_states(model, batch, window_items=window_items, same_level=same_level, split_heads=split_heads,
-                           head_levels=head_levels)
+                           head_levels=head_levels, history_cache=history_cache)
     targets = batch['future_ids']
     return sum(F.cross_entropy(head(states[:, :, level]).flatten(0, 1), targets[:, :, level].flatten())
                for level, head in enumerate(model.decoder.decoder_mlp))
@@ -167,14 +171,24 @@ def run_trial(trial, plan):
         initial_details['dense_initializer_sha256'] = dense_initializer
     architecture = 'single_attention'
     head_levels = None
+    history_cache = history_prefill = None
     split_heads = config.get('dual_attention_pilot', False) and not config.get('level_heads_pilot', False)
     if config.get('level_heads_pilot'):
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES
 
-        architecture = 'fixed_level_heads'
-        head_levels = LEVEL_HEAD_ROUTES[trial['id']]
-        initial_details['head_key_levels'] = head_levels
         window_items, same_level = None, False
+        if trial['id'] in LEVEL_HEAD_ROUTES:
+            architecture = 'fixed_level_heads'
+            head_levels = LEVEL_HEAD_ROUTES[trial['id']]
+            initial_details['head_key_levels'] = head_levels
+        else:
+            from rhpr.gr.yambda_aggregate_heads import AGGREGATE_TRIALS, aggregate_cache, aggregate_prefill, enable_concat_residual
+
+            architecture = 'avg_item_heads' if trial['id'] == AGGREGATE_TRIALS[0] else 'concat_item_heads'
+            if architecture == 'concat_item_heads':
+                enable_concat_residual(model)
+            initial_details.update(aggregate_head_count=2, raw_key_levels=(0, 1, 2, 3))
+            history_cache, history_prefill = aggregate_cache, aggregate_prefill
     elif split_heads:
         from rhpr.gr.yambda_dual_attention import TRIALS as DUAL_TRIALS, serialise_attention
 
@@ -187,7 +201,8 @@ def run_trial(trial, plan):
         window_items, same_level = PREFILL_ROUTES[trial['id']]
     initial = state_digest(dict(model.named_parameters()))
     route = dict(window_items=window_items, same_level=same_level, split_heads=split_heads, head_levels=head_levels)
-    model.generate = partial(generate_next, model, mask_builder=partial(prefill_mask, **route))
+    mask_builder = partial(prefill_mask, **route) if history_prefill is None else None
+    model.generate = partial(generate_next, model, mask_builder=mask_builder, history_prefill=history_prefill)
     model.to('cuda:0')
     if 'finetune_checkpoint' in plan:
         zero_shot = evaluate(model, cases['validation'], index, config, output, 'zero-shot-validation')
@@ -195,7 +210,7 @@ def run_trial(trial, plan):
         initial_details['zero_shot_validation'] = zero_shot
     selection = _train_generator(model, root, index, {**config, 'active_trial': trial}, output, 'cuda:0',
                                  example_builder=lambda _, __, split: cases[split],
-                                 loss_fn=partial(training_loss, **route))
+                                 loss_fn=partial(training_loss, **route, history_cache=history_cache))
     epochs = config['training']['max_epochs']
     batch_size = config['training']['batch_size']
     expected_steps = epochs * ((len(cases['train'][1]) + batch_size - 1) // batch_size)

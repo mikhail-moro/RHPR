@@ -16,6 +16,10 @@ def validate_scratch_pilot(config, parent):
     from rhpr.gr.yambda_item_decoder import validate_pinned_pilot
 
     trials = LEVEL_HEAD_ROUTES if config.get('level_heads_pilot') else TRIALS
+    if config.get('item_aggregate_pilot'):
+        from rhpr.gr.yambda_aggregate_heads import AGGREGATE_TRIALS
+
+        trials = (*LEVEL_HEAD_ROUTES, *AGGREGATE_TRIALS)
     expected = [dict(id=name, predictor='d4_dual_attention', seed=101, decoder_window=None,
                      physical_batch_size=16) for name in trials]
     return validate_pinned_pilot(config, parent, expected)

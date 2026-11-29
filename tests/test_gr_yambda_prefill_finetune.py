@@ -17,6 +17,7 @@ class YambdaPrefillTest(unittest.TestCase):
 
         if __version__ != '5.22.1':
             self.skipTest('Requires pinned Transformers')
+        from rhpr.gr.yambda_aggregate_heads import aggregate_cache, aggregate_prefill, enable_concat_residual
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES, serialise_attention
         from rhpr.gr.yambda_prefill_finetune import PREFILL_ROUTES, prefill_mask, target_states, target_tape
 
@@ -40,7 +41,7 @@ class YambdaPrefillTest(unittest.TestCase):
 
         model = SimpleNamespace(decoder=Decoder().eval(), _add_repeating_offset_to_rows=offsets,
                                 get_embedding_table=lambda _: embeddings, num_embeddings_per_hierarchy=9,
-                                user_embedding=nn.Embedding(6, 8))
+                                user_embedding=nn.Embedding(6, 8), training=False)
         ids = torch.arange(40).view(1, -1).repeat(2, 1) % 9
         ids[1, :4] = -1
         targets = torch.tensor([[[0, 1, 2, 3], [4, 5, 6, 7]], [[0, 1, 5, 2], [5, 6, 7, 0]]])
@@ -57,6 +58,18 @@ class YambdaPrefillTest(unittest.TestCase):
                 mask[:, :, -4:] = available[:, None, None, :].bool() & (positions[-4:, None] >= positions)
                 expected, _ = model.decoder(tape[:, :end], mask, False, None)
                 torch.testing.assert_close(trained[:, offset], expected[:, -4:])
+
+        def check_summary_readout():
+            tape, observed = target_tape(model, batch)
+            trained = target_states(model, batch, window_items=None, same_level=False, history_cache=aggregate_cache)
+            for offset, boundary in enumerate((tape.shape[1] - 7, tape.shape[1] - 3)):
+                first, cache = aggregate_prefill(model, tape[:, :boundary], observed[:, :boundary])
+                torch.testing.assert_close(first[:, 0], trained[:, offset, 0])
+                for level in range(1, 4):
+                    end = boundary + level
+                    output, cache = model.decoder(tape[:, end - 1:end], observed[:, :end], True, cache)
+                    torch.testing.assert_close(output[:, 0], trained[:, offset, level])
+            return trained
 
         with torch.inference_mode():
             for window, same_level in PREFILL_ROUTES.values():
@@ -77,6 +90,10 @@ class YambdaPrefillTest(unittest.TestCase):
                     torch.testing.assert_close(fixed_mask[0, :, -1], observed.expand(6, -1))
                     self.assertFalse(fixed_mask.triu(1).any())
                     check_route(fixed)
+            avg = check_summary_readout()
+        enable_concat_residual(model)
+        with torch.inference_mode():
+            torch.testing.assert_close(avg, check_summary_readout())
         serialise_attention(model)
         model.decoder.eval()
         with torch.inference_mode():
