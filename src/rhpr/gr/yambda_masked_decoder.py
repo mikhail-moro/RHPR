@@ -41,12 +41,12 @@ def training_spec(reference):
             'scheduler': None, 'max_seconds': 3600}
 
 
-def validate_finetune(config, parent):
+def validate_finetune(config, parent, *, trials=TRIALS, predictor='d4_mask_finetune'):
     reference = json.loads((parent / 'run-manifest.json').read_text())['config']
     shared = ('generator', 'data', 'execution', 'evaluation', 'expected_raw_case_sha256', 'targets_per_user',
               'quantizer', 'quantizer_seed')
-    expected = [dict(id=name, predictor='d4_mask_finetune', seed=101, decoder_window=None,
-                     physical_batch_size=16) for name in TRIALS]
+    expected = [dict(id=name, predictor=predictor, seed=101, decoder_window=None,
+                     physical_batch_size=16) for name in trials]
     if (any(config[key] != reference[key] for key in shared) or config['seed'] != 101
             or config['generator_seeds'] != [101] or config['training'] != training_spec(reference['training'])
             or config['trials'] != expected):

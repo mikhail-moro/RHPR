@@ -237,6 +237,10 @@ def run_trial(trial, plan):
         from rhpr.gr.yambda_masked_decoder import run_trial as run_mask_finetune
 
         return run_mask_finetune(trial, plan)
+    if trial.get('predictor') == 'd4_prefill_finetune':
+        from rhpr.gr.yambda_prefill_finetune import run_trial as run_prefill_finetune
+
+        return run_prefill_finetune(trial, plan)
     config = plan['config']
     seed = trial.get('seed', config['seed'])
     sasrec = trial.get('predictor') == 'sasrec'
@@ -720,7 +724,14 @@ def run(config, output):
         if 'finetune_parent' in config:
             from rhpr.gr.yambda_masked_decoder import validate_finetune
 
-            finetune_checkpoint = validate_finetune(config, locate_parent(config['finetune_parent']))
+            weight_source = locate_parent(config['finetune_parent'])
+            if config.get('prefill_finetune'):
+                from rhpr.gr.yambda_prefill_finetune import TRIALS
+
+                finetune_checkpoint = validate_finetune(config, weight_source, trials=TRIALS,
+                                                        predictor='d4_prefill_finetune')
+            else:
+                finetune_checkpoint = validate_finetune(config, weight_source)
         elif config.get('item_decoder_pilot'):
             from rhpr.gr.yambda_item_decoder import validate_pilot as validate_item_decoder_pilot
 
@@ -809,7 +820,10 @@ def run(config, output):
     _write(plan, execution_plan)
     summary = launch_workers(plan, worker_module='rhpr.gr.ml1m_window_tiger', event_prefix='window_tiger')
     if 'finetune_parent' in config:
-        from rhpr.gr.yambda_masked_decoder import summarize as summarize_finetune
+        if config.get('prefill_finetune'):
+            from rhpr.gr.yambda_prefill_finetune import summarize as summarize_finetune
+        else:
+            from rhpr.gr.yambda_masked_decoder import summarize as summarize_finetune
 
         return summarize_finetune(summary['results'], output)
     if tail_pilot:
