@@ -6,13 +6,18 @@ from torch import nn
 
 TRIALS = ('parallel_heads_d4_101', 'serial_heads_d4_101')
 HALF_HEADS = 3
+LEVEL_HEAD_ROUTES = {
+    'level_2211_d4_101': (0, 0, 1, 1, 2, 3),
+    'dense2_level1111_d4_101': (-1, -1, 0, 1, 2, 3),
+}
 
 
 def validate_scratch_pilot(config, parent):
     from rhpr.gr.yambda_item_decoder import validate_pinned_pilot
 
+    trials = LEVEL_HEAD_ROUTES if config.get('level_heads_pilot') else TRIALS
     expected = [dict(id=name, predictor='d4_dual_attention', seed=101, decoder_window=None,
-                     physical_batch_size=16) for name in TRIALS]
+                     physical_batch_size=16) for name in trials]
     return validate_pinned_pilot(config, parent, expected)
 
 

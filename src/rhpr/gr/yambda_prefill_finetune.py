@@ -25,27 +25,33 @@ PREFILL_ROUTES = {
 TRIALS = tuple(PREFILL_ROUTES)
 
 
-def prefill_mask(observed, queries, *, window_items, same_level, dense_boundary=True, split_heads=False):
+def prefill_mask(observed, queries, *, window_items, same_level, dense_boundary=True, split_heads=False,
+                 head_levels=None):
     if queries == 1:
         return observed
     length = observed.shape[-1]
     if queries != length:
         raise ValueError('Expected whole prefill or a single cached readout query')
     positions = torch.arange(length, device=observed.device)
-    items = (positions - 2) // SID_LEVELS
-    lag = items[:, None] - items
-    visible = lag < window_items
-    if same_level:
+    if head_levels is not None:
+        heads = torch.tensor(head_levels, device=observed.device)[:, None]
         levels = (positions - 2) % SID_LEVELS
-        aligned = levels[:, None] == levels
-        if split_heads:
-            from rhpr.gr.yambda_dual_attention import HALF_HEADS
+        visible = ((heads == levels) | (heads < 0))[:, None, :]
+    else:
+        items = (positions - 2) // SID_LEVELS
+        lag = items[:, None] - items
+        visible = lag < window_items
+        if same_level:
+            levels = (positions - 2) % SID_LEVELS
+            aligned = levels[:, None] == levels
+            if split_heads:
+                from rhpr.gr.yambda_dual_attention import HALF_HEADS
 
-            visible = torch.cat((visible.expand(HALF_HEADS, -1, -1), aligned.expand(HALF_HEADS, -1, -1)))
-        else:
-            visible = visible | aligned
-    if not split_heads:
-        visible = visible.unsqueeze(0)
+                visible = torch.cat((visible.expand(HALF_HEADS, -1, -1), aligned.expand(HALF_HEADS, -1, -1)))
+            else:
+                visible = visible | aligned
+        if not split_heads:
+            visible = visible.unsqueeze(0)
     if dense_boundary:
         # The last history token is the query for the first level of the next item.
         visible = visible | (positions[:, None] == length - 1)
@@ -63,7 +69,7 @@ def target_tape(model, batch):
     return embed_prefix(model, codes, observed, batch['user_id'])
 
 
-def target_states(model, batch, *, window_items, same_level, split_heads=False):
+def target_states(model, batch, *, window_items, same_level, split_heads=False, head_levels=None):
     """Share sparse history; each target has its own four dense causal queries."""
     tape, observed = target_tape(model, batch)
     _, length, hidden = tape.shape
@@ -72,7 +78,8 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False):
     # Every target would see a different boundary in autoregressive inference.
     _, cache = model.decoder(sequence_embedding=tape,
                              attention_mask=prefill_mask(observed, length, window_items=window_items, same_level=same_level,
-                                                         dense_boundary=False, split_heads=split_heads),
+                                                         dense_boundary=False, split_heads=split_heads,
+                                                         head_levels=head_levels),
                              encoder_output=None, encoder_attention_mask=None,
                              use_cache=True, past_key_values=None)
 
@@ -102,8 +109,9 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False):
     return current.reshape(tape.shape[0], -1, SID_LEVELS, hidden)
 
 
-def training_loss(model, batch, *, window_items, same_level, split_heads=False):
-    states = target_states(model, batch, window_items=window_items, same_level=same_level, split_heads=split_heads)
+def training_loss(model, batch, *, window_items, same_level, split_heads=False, head_levels=None):
+    states = target_states(model, batch, window_items=window_items, same_level=same_level, split_heads=split_heads,
+                           head_levels=head_levels)
     targets = batch['future_ids']
     return sum(F.cross_entropy(head(states[:, :, level]).flatten(0, 1), targets[:, :, level].flatten())
                for level, head in enumerate(model.decoder.decoder_mlp))
@@ -158,17 +166,27 @@ def run_trial(trial, plan):
             raise ValueError('Fresh D4 initialization differs from the dense control')
         initial_details['dense_initializer_sha256'] = dense_initializer
     architecture = 'single_attention'
-    split_heads = config.get('dual_attention_pilot', False)
-    if split_heads:
+    head_levels = None
+    split_heads = config.get('dual_attention_pilot', False) and not config.get('level_heads_pilot', False)
+    if config.get('level_heads_pilot'):
+        from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES
+
+        architecture = 'fixed_level_heads'
+        head_levels = LEVEL_HEAD_ROUTES[trial['id']]
+        initial_details['head_key_levels'] = head_levels
+        window_items, same_level = None, False
+    elif split_heads:
         from rhpr.gr.yambda_dual_attention import TRIALS as DUAL_TRIALS, serialise_attention
 
         architecture = 'parallel' if trial['id'] == DUAL_TRIALS[0] else 'serial'
+        window_items, same_level = 1, True
         if architecture == 'serial':
             serialise_attention(model)
             torch.manual_seed(seed)
+    else:
+        window_items, same_level = PREFILL_ROUTES[trial['id']]
     initial = state_digest(dict(model.named_parameters()))
-    window_items, same_level = (1, True) if split_heads else PREFILL_ROUTES[trial['id']]
-    route = dict(window_items=window_items, same_level=same_level, split_heads=split_heads)
+    route = dict(window_items=window_items, same_level=same_level, split_heads=split_heads, head_levels=head_levels)
     model.generate = partial(generate_next, model, mask_builder=partial(prefill_mask, **route))
     model.to('cuda:0')
     if 'finetune_checkpoint' in plan:
@@ -186,7 +204,7 @@ def run_trial(trial, plan):
     curves = json.loads((output / 'training-curves.json').read_text())
     test = evaluate(model, cases['test'], index, config, output, 'test-best-predictions')
     result = dict(trial=trial['id'], seed=seed, **initial_details,
-                  initialization_group=architecture if split_heads else 'pretrained_d4_101',
+                  initialization_group=architecture if config.get('dual_attention_pilot') else 'pretrained_d4_101',
                   architecture=architecture, parameters=sum(x.numel() for x in model.parameters()),
                   initial_state_sha256=initial,
                   window_items=window_items, same_level_links=same_level, selection=selection, test=test,

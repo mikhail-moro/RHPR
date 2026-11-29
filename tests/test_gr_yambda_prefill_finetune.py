@@ -17,7 +17,7 @@ class YambdaPrefillTest(unittest.TestCase):
 
         if __version__ != '5.22.1':
             self.skipTest('Requires pinned Transformers')
-        from rhpr.gr.yambda_dual_attention import serialise_attention
+        from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES, serialise_attention
         from rhpr.gr.yambda_prefill_finetune import PREFILL_ROUTES, prefill_mask, target_states, target_tape
 
         config = T5Config(d_model=8, d_kv=4, d_ff=16, num_heads=6, num_layers=4, dropout_rate=0.0,
@@ -67,6 +67,16 @@ class YambdaPrefillTest(unittest.TestCase):
             self.assertEqual(torch.where(mask[0, 0, 8])[0].tolist(), [0, 1, 6, 7, 8])
             self.assertEqual(torch.where(mask[0, 3, 8])[0].tolist(), [0, 1, 4, 8])
             check_route(route)
+            for name, heads in LEVEL_HEAD_ROUTES.items():
+                with self.subTest(name=name):
+                    fixed = dict(window_items=None, same_level=False, head_levels=heads)
+                    observed = torch.ones((1, 14), dtype=torch.bool)
+                    fixed_mask = prefill_mask(observed, 14, **fixed)
+                    keys = list(range(9)) if heads[0] < 0 else [0, 1, 2, 6]
+                    self.assertEqual(torch.where(fixed_mask[0, 0, 8])[0].tolist(), keys)
+                    torch.testing.assert_close(fixed_mask[0, :, -1], observed.expand(6, -1))
+                    self.assertFalse(fixed_mask.triu(1).any())
+                    check_route(fixed)
         serialise_attention(model)
         model.decoder.eval()
         with torch.inference_mode():
