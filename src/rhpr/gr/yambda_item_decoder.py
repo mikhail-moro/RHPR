@@ -120,11 +120,15 @@ def generate_next(model, attention_mask, input_ids, user_id):
 
 
 def validate_pilot(config, parent, *, modes=MODES, predictor='item_decoder', trial_prefix='item'):
+    expected = [dict(id=f'{trial_prefix}_{mode}_d4_101', predictor=predictor, history_mode=mode, seed=101,
+                     decoder_window=None, physical_batch_size=16) for mode in modes]
+    return validate_pinned_pilot(config, parent, expected)
+
+
+def validate_pinned_pilot(config, parent, expected):
     reference = json.loads((parent / 'run-manifest.json').read_text())['config']
     shared = ('generator', 'training', 'data', 'evaluation', 'execution', 'expected_raw_case_sha256',
               'targets_per_user', 'quantizer', 'quantizer_seed')
-    expected = [dict(id=f'{trial_prefix}_{mode}_d4_101', predictor=predictor, history_mode=mode, seed=101,
-                     decoder_window=None, physical_batch_size=16) for mode in modes]
     if (any(config[key] != reference[key] for key in shared) or config['trials'] != expected
             or config['seed'] != 101 or config['generator_seeds'] != [101]
             or reference['training']['max_epochs'] != 30):

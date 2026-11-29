@@ -237,7 +237,7 @@ def run_trial(trial, plan):
         from rhpr.gr.yambda_masked_decoder import run_trial as run_mask_finetune
 
         return run_mask_finetune(trial, plan)
-    if trial.get('predictor') == 'd4_prefill_finetune':
+    if trial.get('predictor') in ('d4_prefill_finetune', 'd4_dual_attention'):
         from rhpr.gr.yambda_prefill_finetune import run_trial as run_prefill_finetune
 
         return run_prefill_finetune(trial, plan)
@@ -745,6 +745,10 @@ def run(config, output):
 
             baseline = validate_pilot(config, parent, modes=MODES, predictor='factorized_decoder',
                                       trial_prefix='factorized')
+        elif config.get('dual_attention_pilot'):
+            from rhpr.gr.yambda_dual_attention import validate_scratch_pilot
+
+            baseline = validate_scratch_pilot(config, parent)
         elif 'continuation_parent' in config:
             ablation_parent = locate_parent(config['continuation_parent'])
             if config.get('frozen_encoder_pilot'):
@@ -818,6 +822,8 @@ def run(config, output):
         execution_plan['resume_trials'] = resume_trials
     if 'finetune_parent' in config:
         execution_plan['finetune_checkpoint'] = str(finetune_checkpoint)
+    elif config.get('dual_attention_pilot'):
+        execution_plan['expected_seed_initialization'] = baseline['initial_state_sha256']
     if tail_pilot:
         execution_plan['window_tail_parent'] = str(tail_parent)
     _write(plan, execution_plan)
@@ -829,6 +835,10 @@ def run(config, output):
             from rhpr.gr.yambda_masked_decoder import summarize as summarize_finetune
 
         return summarize_finetune(summary['results'], output)
+    if config.get('dual_attention_pilot'):
+        from rhpr.gr.yambda_prefill_finetune import summarize as summarize_dual
+
+        return summarize_dual(summary['results'], output, baseline=baseline)
     if tail_pilot:
         results = summary['results']
         metrics = trial_metrics({'window8_101': results['window8_101']})

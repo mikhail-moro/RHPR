@@ -143,12 +143,20 @@ def run_trial(trial, plan):
     sids = np.load(root / 'frozen-indexes/items-42.npy', allow_pickle=False)
     index = SidIndex.from_full_sids(sids, width=256)
     model = build_full_decoder(sids, config['generator'], seed, plan['source'])
-    weights = Path(plan['finetune_checkpoint'])
-    checkpoint = torch.load(weights, weights_only=True, map_location='cpu')
-    if checkpoint['epoch'] != CHECKPOINT_EPOCH:
-        raise ValueError('Wrong D4 initialization epoch')
-    model.load_state_dict(checkpoint['model'], strict=True)
-    del checkpoint
+    initial_details = {}
+    if 'finetune_checkpoint' in plan:
+        weights = Path(plan['finetune_checkpoint'])
+        checkpoint = torch.load(weights, weights_only=True, map_location='cpu')
+        if checkpoint['epoch'] != CHECKPOINT_EPOCH:
+            raise ValueError('Wrong D4 initialization epoch')
+        model.load_state_dict(checkpoint['model'], strict=True)
+        del checkpoint
+        initial_details.update(source_epoch=CHECKPOINT_EPOCH, initial_checkpoint_sha256=file_sha256(weights))
+    else:
+        dense_initializer = state_digest(dict(model.named_parameters()))
+        if dense_initializer != plan['expected_seed_initialization']:
+            raise ValueError('Fresh D4 initialization differs from the dense control')
+        initial_details['dense_initializer_sha256'] = dense_initializer
     architecture = 'single_attention'
     split_heads = config.get('dual_attention_pilot', False)
     if split_heads:
@@ -163,8 +171,10 @@ def run_trial(trial, plan):
     route = dict(window_items=window_items, same_level=same_level, split_heads=split_heads)
     model.generate = partial(generate_next, model, mask_builder=partial(prefill_mask, **route))
     model.to('cuda:0')
-    zero_shot = evaluate(model, cases['validation'], index, config, output, 'zero-shot-validation')
-    _write(output / 'zero-shot-validation.json', zero_shot)
+    if 'finetune_checkpoint' in plan:
+        zero_shot = evaluate(model, cases['validation'], index, config, output, 'zero-shot-validation')
+        _write(output / 'zero-shot-validation.json', zero_shot)
+        initial_details['zero_shot_validation'] = zero_shot
     selection = _train_generator(model, root, index, {**config, 'active_trial': trial}, output, 'cuda:0',
                                  example_builder=lambda _, __, split: cases[split],
                                  loss_fn=partial(training_loss, **route))
@@ -172,27 +182,36 @@ def run_trial(trial, plan):
     batch_size = config['training']['batch_size']
     expected_steps = epochs * ((len(cases['train'][1]) + batch_size - 1) // batch_size)
     if selection['training_epochs'] != epochs or selection['optimizer_updates'] + selection['amp_skipped_updates'] != expected_steps:
-        raise ValueError('Fine-tune did not finish the matched budget')
+        raise ValueError('The experiment did not finish the matched epoch budget')
     curves = json.loads((output / 'training-curves.json').read_text())
     test = evaluate(model, cases['test'], index, config, output, 'test-best-predictions')
-    result = dict(trial=trial['id'], seed=seed, source_epoch=CHECKPOINT_EPOCH,
+    result = dict(trial=trial['id'], seed=seed, **initial_details,
                   initialization_group=architecture if split_heads else 'pretrained_d4_101',
                   architecture=architecture, parameters=sum(x.numel() for x in model.parameters()),
                   initial_state_sha256=initial,
-                  initial_checkpoint_sha256=file_sha256(weights), window_items=window_items, same_level_links=same_level,
-                  zero_shot_validation=zero_shot, selection=selection, test=test,
+                  window_items=window_items, same_level_links=same_level, selection=selection, test=test,
                   best_checkpoint_sha256=file_sha256(output / 'generator-best.pt'),
                   warm_epoch_seconds=median(row['train_seconds'] for row in curves[1:]))
     _write(output / 'trial-result.json', result)
     return result
 
 
-def summarize(results, output):
-    _write(output / 'study-summary.json', {'results': results})
-    return {f'{name}_{metric}': value for name, result in results.items() for metric, value in {
-        'zero_shot_val_ndcg10': result['zero_shot_validation']['metrics']['ndcg@10'],
+def summarize(results, output, baseline=None):
+    report = {'results': results}
+    metrics = {f'{name}_{metric}': value for name, result in results.items() for metric, value in {
         'val_ndcg10': result['selection']['validation_ndcg10'],
         'test_ndcg10': result['test']['metrics']['ndcg@10'],
         'test_older_repeat_ndcg10': result['test']['cohorts']['older_repeat_only']['ndcg10'],
         'warm_epoch_seconds': result['warm_epoch_seconds'],
     }.items()}
+    for name, result in results.items():
+        if 'zero_shot_validation' in result:
+            metrics[f'{name}_zero_shot_val_ndcg10'] = result['zero_shot_validation']['metrics']['ndcg@10']
+    if baseline is not None:
+        control = baseline['trial']
+        report.update(control=control, results={control: baseline, **results})
+        metrics.update({f'{control}_val_ndcg10': baseline['selection']['validation_ndcg10'],
+                        f'{control}_test_ndcg10': baseline['test']['metrics']['ndcg@10'],
+                        f'{control}_warm_epoch_seconds': baseline['timing']['warm_epoch_median_seconds']})
+    _write(output / 'study-summary.json', report)
+    return metrics

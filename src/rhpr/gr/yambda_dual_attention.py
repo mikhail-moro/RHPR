@@ -8,6 +8,14 @@ TRIALS = ('parallel_heads_d4_101', 'serial_heads_d4_101')
 HALF_HEADS = 3
 
 
+def validate_scratch_pilot(config, parent):
+    from rhpr.gr.yambda_item_decoder import validate_pinned_pilot
+
+    expected = [dict(id=name, predictor='d4_dual_attention', seed=101, decoder_window=None,
+                     physical_batch_size=16) for name in TRIALS]
+    return validate_pinned_pilot(config, parent, expected)
+
+
 class SerialAttentionBlock(nn.Module):
     def __init__(self, first, second, feed_forward):
         super().__init__()
