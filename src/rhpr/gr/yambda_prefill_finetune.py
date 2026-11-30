@@ -185,9 +185,8 @@ def run_trial(trial, plan):
     split_heads = config.get('dual_attention_pilot', False) and not config.get('level_heads_pilot', False)
     if transition_pilot:
         initial_details['base_initial_state_sha256'] = state_digest(dict(model.named_parameters()))
-        window_items, history_cache, history_prefill = routes(model, trial['id'])
+        architecture, window_items, history_cache, history_prefill = routes(model, trial['id'])
         same_level = False
-        architecture = 'packed_window4' if window_items == 4 else 'predecessor_conv_keys'
         torch.manual_seed(seed)
     elif config.get('level_heads_pilot'):
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES

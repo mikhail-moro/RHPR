@@ -1,4 +1,4 @@
-"""Causal D4 history mixing with short windows or fixed predecessor key updates."""
+"""Causal D4 history mixing with short windows or predecessor convolutions."""
 import json
 from functools import partial
 
@@ -10,7 +10,11 @@ from rhpr.gr.data import file_sha256
 from rhpr.gr.ml1m_window_tiger import SID_LEVELS
 from rhpr.gr.yambda_dual_attention import clamp_fp16
 
-TRIALS = ('window4_d4_101', 'conv_keys_d4_101')
+CONV_MODES = {
+    'window4_d4_101': None,
+    'conv_keys_d4_101': 'keys',
+    'residual_conv_d4_101': 'residual',
+}
 W8_TRIAL = 'trials/window8_d4_101'
 START_EPOCH = 10
 PREDECESSORS = 3
@@ -18,13 +22,19 @@ PREDECESSORS = 3
 
 def validate_pilot(config, parent):
     reference = json.loads((parent / 'run-manifest.json').read_text())['config']
-    matched = ('generator', 'data', 'execution', 'evaluation', 'expected_raw_case_sha256',
+    matched = ('generator', 'data', 'evaluation', 'expected_raw_case_sha256',
                'targets_per_user', 'quantizer', 'quantizer_seed', 'training', 'frozen_parent',
                'seed', 'generator_seeds')
+    residual = config['transition_conv_pilot'] == 'residual'
+    names = [name for name, mode in CONV_MODES.items() if (mode == 'residual') == residual]
+    execution = reference['execution']
+    if residual:
+        execution = {**execution, 'kaggle_gpu': 'T4', 'worker_devices': ['cuda:0']}
     expected_trials = [dict(id=name, predictor='d4_prefill_finetune', seed=101, decoder_window=None,
-                            physical_batch_size=16) for name in TRIALS]
-    if any(config[key] != reference[key] for key in matched) or config['trials'] != expected_trials:
-        raise ValueError('Expected a matched W4 and Conv continuation from W8')
+                            physical_batch_size=16) for name in names]
+    if (any(config[key] != reference[key] for key in matched) or config['trials'] != expected_trials
+            or config['execution'] != execution):
+        raise ValueError('Expected the registered D4 continuation from W8')
     weights = parent / W8_TRIAL / 'generator-best.pt'
     result = json.loads((parent / W8_TRIAL / 'trial-result.json').read_text())
     if result['seed'] != 101 or result['selection']['best_epoch'] != START_EPOCH or (
@@ -86,7 +96,7 @@ def predecessor_delta(conv, normalized, tokens, right_padding):
     return F.pad(mixed, (0, 0, 2, 0)) * tokens[..., None]
 
 
-def history_cache(model, tape, observed, *, window_items, use_conv):
+def history_cache(model, tape, observed, *, window_items, conv_mode):
     from transformers.cache_utils import DynamicCache
 
     stack = model.decoder.decoder
@@ -101,13 +111,17 @@ def history_cache(model, tape, observed, *, window_items, use_conv):
         layer = block.layer[0]
         attention = layer.SelfAttention
         normalized = layer.layer_norm(states)
+        if conv_mode == 'residual':
+            delta = predecessor_delta(model.predecessor_conv, normalized, tokens, right_padding)
+            states = clamp_fp16(states + delta)
+            normalized = layer.layer_norm(states)
         shape = (batch, length, attention.n_heads, attention.key_value_proj_dim)
         k, v = (linear(normalized).reshape(shape) for linear in (attention.k, attention.v))
         cached_key = k
-        if use_conv:
+        if conv_mode == 'keys':
             delta = predecessor_delta(model.predecessor_conv, normalized, tokens, right_padding)
             cached_key = k + attention.k(delta).reshape(shape)
-        # Fixed mixing changes retrieval keys only. Values and within-SID attention use native projections.
+        # Key-only mixing leaves the residual stream and local attention unmodified.
         cache.update(cached_key.transpose(1, 2), v.transpose(1, 2), layer_idx)
         # The last layer's historical outputs are never read by a subsequent block.
         if layer_idx == len(stack.block) - 1:
@@ -125,17 +139,18 @@ def history_cache(model, tape, observed, *, window_items, use_conv):
     return cache
 
 
-def history_prefill(model, tape, observed, *, window_items, use_conv):
+def history_prefill(model, tape, observed, *, window_items, conv_mode):
     cache = history_cache(model, tape[:, :-1], observed[:, :-1],
-                          window_items=window_items, use_conv=use_conv)
+                          window_items=window_items, conv_mode=conv_mode)
     return model.decoder(sequence_embedding=tape[:, -1:], attention_mask=observed, encoder_output=None,
                          encoder_attention_mask=None, use_cache=True, past_key_values=cache)
 
 
 def routes(model, trial_id):
-    use_conv = trial_id == TRIALS[1]
-    window_items = 1 if use_conv else 4
-    if use_conv:
+    conv_mode = CONV_MODES[trial_id]
+    window_items = 4 if conv_mode is None else 1
+    architecture = 'packed_window4' if conv_mode is None else f'predecessor_conv_{conv_mode}'
+    if conv_mode is not None:
         enable_predecessor_conv(model)
-    return window_items, partial(history_cache, window_items=window_items, use_conv=use_conv), partial(
-        history_prefill, window_items=window_items, use_conv=use_conv)
+    options = dict(window_items=window_items, conv_mode=conv_mode)
+    return architecture, window_items, partial(history_cache, **options), partial(history_prefill, **options)
