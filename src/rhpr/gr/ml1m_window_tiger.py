@@ -846,9 +846,11 @@ def run(config, output):
 
         return summarize_finetune(summary['results'], output)
     if config.get('dual_attention_pilot'):
+        from rhpr.gr.yambda_dual_attention import DENSE_STAGE_CONTROL
         from rhpr.gr.yambda_prefill_finetune import summarize as summarize_dual
 
-        return summarize_dual(summary['results'], output, baseline=baseline)
+        control = DENSE_STAGE_CONTROL if config.get('two_stage_attention_pilot') else None
+        return summarize_dual(summary['results'], output, baseline=baseline, matched_control=control)
     if tail_pilot:
         results = summary['results']
         metrics = trial_metrics({'window8_101': results['window8_101']})

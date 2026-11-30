@@ -10,12 +10,22 @@ LEVEL_HEAD_ROUTES = {
     'level_2211_d4_101': (0, 0, 1, 1, 2, 3),
     'dense2_level1111_d4_101': (-1, -1, 0, 1, 2, 3),
 }
+DENSE_STAGE_CONTROL = 'sa_sa_d4_101'
+STAGE_ROUTES = {
+    'swa_lia_d4_101': (('swa', 'lia'), False),
+    'lia_swa_d4_101': (('lia', 'swa'), False),
+    'parallel_swa_lia_d4_101': (('swa', 'lia'), True),
+    DENSE_STAGE_CONTROL: (('sa', 'sa'), False),
+}
+SWA_WINDOW_ITEMS = 4
 
 
 def validate_scratch_pilot(config, parent):
     from rhpr.gr.yambda_item_decoder import validate_pinned_pilot
 
     trials = LEVEL_HEAD_ROUTES if config.get('level_heads_pilot') else TRIALS
+    if config.get('two_stage_attention_pilot'):
+        trials = STAGE_ROUTES
     if config.get('item_aggregate_pilot'):
         from rhpr.gr.yambda_aggregate_heads import AGGREGATE_TRIALS
 
@@ -25,10 +35,11 @@ def validate_scratch_pilot(config, parent):
     return validate_pinned_pilot(config, parent, expected)
 
 
-class SerialAttentionBlock(nn.Module):
-    def __init__(self, first, second, feed_forward):
+class TwoStageAttentionBlock(nn.Module):
+    def __init__(self, first, second, feed_forward, *, parallel=False):
         super().__init__()
         self.layer = nn.ModuleList((first, second, feed_forward))
+        self.parallel = parallel
 
     def forward(self, hidden_states, attention_mask=None, position_bias=None,
                 encoder_hidden_states=None, encoder_attention_mask=None,
@@ -42,16 +53,43 @@ class SerialAttentionBlock(nn.Module):
             position_bias = self.layer[0].SelfAttention.compute_bias(length, past + length,
                                                                      device=hidden_states.device,
                                                                      past_seen_tokens=past)
+        deltas = []
         for start, attention in zip((0, HALF_HEADS), (self.layer[0], self.layer[1]), strict=True):
             heads = slice(start, start + HALF_HEADS)
             routed = attention_mask
             if routed is not None and routed.shape[1] != 1:
                 routed = routed[:, heads]
-            hidden_states, _, _ = attention(hidden_states, attention_mask=routed,
-                                             position_bias=position_bias[:, heads],
-                                             past_key_values=past_key_values, **kwargs)
-            hidden_states = clamp_fp16(hidden_states)
+            bias = position_bias[:, heads]
+            if self.parallel:
+                # Both branches read the same input. Add the residual only once.
+                output, _, _ = attention.SelfAttention(
+                    attention.layer_norm(hidden_states), mask=routed, position_bias=bias,
+                    past_key_values=past_key_values, **kwargs)
+                deltas.append(attention.dropout(output))
+            else:
+                hidden_states, _, _ = attention(hidden_states, attention_mask=routed,
+                                                 position_bias=bias, past_key_values=past_key_values, **kwargs)
+                hidden_states = clamp_fp16(hidden_states)
+        if self.parallel:
+            hidden_states = clamp_fp16(hidden_states + (deltas[0] + deltas[1]))
         return clamp_fp16(self.layer[-1](hidden_states)), position_bias, None
+
+
+def stage_attention_mask(observed, queries, *, stages, dense_boundary=True):
+    from rhpr.gr.yambda_prefill_finetune import prefill_mask
+
+    if queries == 1:
+        return observed
+    settings = {'swa': (SWA_WINDOW_ITEMS, False), 'lia': (0, True), 'sa': (queries, False)}
+
+    def mask(stage):
+        window, same_level = settings[stage]
+        return prefill_mask(observed, queries, window_items=window, same_level=same_level,
+                            dense_boundary=dense_boundary)
+
+    if stages[0] == stages[1]:
+        return mask(stages[0])
+    return torch.cat([mask(stage).expand(-1, HALF_HEADS, -1, -1) for stage in stages], dim=1)
 
 
 def clamp_fp16(states):
@@ -83,7 +121,7 @@ def half_attention(config, original, stage, layer_idx):
     return split
 
 
-def serialise_attention(model):
+def serialise_attention(model, *, parallel=False):
     stack = model.decoder.decoder
     if len(stack.block) != 4 or stack.config.num_heads != 2 * HALF_HEADS:
         raise ValueError('Expected D4 with six equal-width heads')
@@ -92,7 +130,7 @@ def serialise_attention(model):
     for index, block in enumerate(stack.block):
         first = half_attention(config, block.layer[0], 0, index * 2)
         second = half_attention(config, block.layer[0], 1, index * 2 + 1)
-        stack.block[index] = SerialAttentionBlock(first, second, block.layer[-1])
+        stack.block[index] = TwoStageAttentionBlock(first, second, block.layer[-1], parallel=parallel)
     # The native T5 decoder allocates DynamicCache from config.num_layers.
     # Two half-width cache entries per block retain the original KV width.
     stack.config.num_layers = 2 * len(stack.block)

@@ -1,4 +1,6 @@
 from importlib.util import find_spec
+from copy import deepcopy
+from functools import partial
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -18,7 +20,8 @@ class YambdaPrefillTest(unittest.TestCase):
         if __version__ != '5.22.1':
             self.skipTest('Requires pinned Transformers')
         from rhpr.gr.yambda_aggregate_heads import aggregate_cache, aggregate_prefill, enable_summary_mlp
-        from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES, serialise_attention
+        from rhpr.gr.yambda_dual_attention import (LEVEL_HEAD_ROUTES, STAGE_ROUTES,
+                                                  serialise_attention, stage_attention_mask)
         from rhpr.gr.yambda_prefill_finetune import PREFILL_ROUTES, prefill_mask, target_states, target_tape
 
         config = T5Config(d_model=8, d_kv=4, d_ff=16, num_heads=6, num_layers=4, dropout_rate=0.0,
@@ -53,7 +56,10 @@ class YambdaPrefillTest(unittest.TestCase):
             trained = target_states(model, batch, **route)
             for offset, end in enumerate((tape.shape[1] - 4, tape.shape[1])):
                 available = observed[:, :end]
-                mask = prefill_mask(available, end, **route, dense_boundary=False)
+                if 'history_mask' in route:
+                    mask = route['history_mask'](available, end, dense_boundary=False)
+                else:
+                    mask = prefill_mask(available, end, **route, dense_boundary=False)
                 positions = torch.arange(end)
                 mask[:, :, -4:] = available[:, None, None, :].bool() & (positions[-4:, None] >= positions)
                 expected, _ = model.decoder(tape[:, :end], mask, False, None)
@@ -97,6 +103,23 @@ class YambdaPrefillTest(unittest.TestCase):
         enable_summary_mlp(model, residual=False)
         with torch.inference_mode():
             self.assertFalse(torch.equal(avg, check_summary_readout()))
+        base = model.decoder
+        observed = torch.ones((1, 26), dtype=torch.bool)
+        local_keys = [0, 1, *range(10, 23)]
+        level_keys = [0, 1, 2, 6, 10, 14, 18, 22]
+        for name, (stages, parallel) in STAGE_ROUTES.items():
+            with self.subTest(name=name):
+                model.decoder = deepcopy(base)
+                serialise_attention(model, parallel=parallel)
+                model.decoder.eval()
+                mask_fn = partial(stage_attention_mask, stages=stages)
+                mask = mask_fn(observed, 26, dense_boundary=False)
+                keys = {'swa': local_keys, 'lia': level_keys, 'sa': list(range(23))}
+                self.assertEqual(torch.where(mask[0, 0, 22])[0].tolist(), keys[stages[0]])
+                self.assertEqual(torch.where(mask[0, -1, 22])[0].tolist(), keys[stages[1]])
+                with torch.inference_mode():
+                    check_route(dict(window_items=None, same_level=False, history_mask=mask_fn))
+        model.decoder = base
         serialise_attention(model)
         model.decoder.eval()
         with torch.inference_mode():

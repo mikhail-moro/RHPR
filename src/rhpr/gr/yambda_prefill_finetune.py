@@ -70,7 +70,7 @@ def target_tape(model, batch):
 
 
 def target_states(model, batch, *, window_items, same_level, split_heads=False, head_levels=None,
-                  history_cache=None):
+                  history_cache=None, history_mask=None):
     """Share sparse history; each target has its own four dense causal queries."""
     tape, observed = target_tape(model, batch)
     _, length, hidden = tape.shape
@@ -78,10 +78,11 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     # Build historical K/V once, with no dense boundary in the shared branch.
     # Every target would see a different boundary in autoregressive inference.
     if history_cache is None:
+        if history_mask is None:
+            history_mask = partial(prefill_mask, window_items=window_items, same_level=same_level,
+                                   split_heads=split_heads, head_levels=head_levels)
         _, cache = model.decoder(sequence_embedding=tape,
-                                 attention_mask=prefill_mask(observed, length, window_items=window_items, same_level=same_level,
-                                                             dense_boundary=False, split_heads=split_heads,
-                                                             head_levels=head_levels),
+                                 attention_mask=history_mask(observed, length, dense_boundary=False),
                                  encoder_output=None, encoder_attention_mask=None,
                                  use_cache=True, past_key_values=None)
     else:
@@ -113,9 +114,10 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     return current.reshape(tape.shape[0], -1, SID_LEVELS, hidden)
 
 
-def training_loss(model, batch, *, window_items, same_level, split_heads=False, head_levels=None, history_cache=None):
+def training_loss(model, batch, *, window_items, same_level, split_heads=False, head_levels=None,
+                  history_cache=None, history_mask=None):
     states = target_states(model, batch, window_items=window_items, same_level=same_level, split_heads=split_heads,
-                           head_levels=head_levels, history_cache=history_cache)
+                           head_levels=head_levels, history_cache=history_cache, history_mask=history_mask)
     targets = batch['future_ids']
     return sum(F.cross_entropy(head(states[:, :, level]).flatten(0, 1), targets[:, :, level].flatten())
                for level, head in enumerate(model.decoder.decoder_mlp))
@@ -134,7 +136,7 @@ def evaluate(model, cases, index, config, output, label):
     recent = repeats[:, -8:].any(axis=1)
     groups = {'recent_repeat': recent, 'older_repeat_only': repeats.any(axis=1) & ~recent,
               'no_repeat': ~repeats.any(axis=1)}
-    if config.get('transition_conv_pilot'):
+    if config.get('transition_conv_pilot') or config.get('two_stage_attention_pilot'):
         familiar = ((contexts[:, :-1] == contexts[:, -1:]) & repeats[:, 1:]).any(axis=1)
         older = groups['older_repeat_only']
         groups.update(older_familiar_transition=older & familiar, older_no_familiar_transition=older & ~familiar)
@@ -161,6 +163,7 @@ def run_trial(trial, plan):
     model = build_full_decoder(sids, config['generator'], seed, plan['source'])
     initial_details = {}
     transition_pilot = config.get('transition_conv_pilot', False)
+    stage_pilot = config.get('two_stage_attention_pilot', False)
     checkpoint_epoch = CHECKPOINT_EPOCH
     if transition_pilot:
         from rhpr.gr.yambda_transition_conv import START_EPOCH, routes
@@ -182,12 +185,24 @@ def run_trial(trial, plan):
     architecture = 'single_attention'
     head_levels = None
     history_cache = history_prefill = None
-    split_heads = config.get('dual_attention_pilot', False) and not config.get('level_heads_pilot', False)
+    stage_mask = None
+    split_heads = config.get('dual_attention_pilot', False) and not (config.get('level_heads_pilot') or stage_pilot)
     if transition_pilot:
         initial_details['base_initial_state_sha256'] = state_digest(dict(model.named_parameters()))
         architecture, window_items, history_cache, history_prefill = routes(model, trial['id'])
         same_level = False
         torch.manual_seed(seed)
+    elif stage_pilot:
+        from rhpr.gr.yambda_dual_attention import (HALF_HEADS, STAGE_ROUTES, SWA_WINDOW_ITEMS,
+                                                  serialise_attention, stage_attention_mask)
+
+        stages, parallel = STAGE_ROUTES[trial['id']]
+        architecture = 'parallel' if parallel else 'serial'
+        window_items, same_level = SWA_WINDOW_ITEMS if 'swa' in stages else None, 'lia' in stages
+        serialise_attention(model, parallel=parallel)
+        torch.manual_seed(seed)
+        stage_mask = partial(stage_attention_mask, stages=stages)
+        initial_details.update(attention_stages=stages, heads_per_stage=HALF_HEADS)
     elif config.get('level_heads_pilot'):
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES
 
@@ -217,7 +232,9 @@ def run_trial(trial, plan):
         window_items, same_level = PREFILL_ROUTES[trial['id']]
     initial = state_digest(dict(model.named_parameters()))
     route = dict(window_items=window_items, same_level=same_level, split_heads=split_heads, head_levels=head_levels)
-    mask_builder = partial(prefill_mask, **route) if history_prefill is None else None
+    mask_builder = stage_mask
+    if mask_builder is None and history_prefill is None:
+        mask_builder = partial(prefill_mask, **route)
     model.generate = partial(generate_next, model, mask_builder=mask_builder, history_prefill=history_prefill)
     model.to('cuda:0')
     if 'finetune_checkpoint' in plan:
@@ -226,7 +243,8 @@ def run_trial(trial, plan):
         initial_details['zero_shot_validation'] = zero_shot
     selection = _train_generator(model, root, index, {**config, 'active_trial': trial}, output, 'cuda:0',
                                  example_builder=lambda _, __, split: cases[split],
-                                 loss_fn=partial(training_loss, **route, history_cache=history_cache))
+                                 loss_fn=partial(training_loss, **route, history_cache=history_cache,
+                                                 history_mask=stage_mask))
     epochs = config['training']['max_epochs']
     batch_size = config['training']['batch_size']
     expected_steps = epochs * ((len(cases['train'][1]) + batch_size - 1) // batch_size)
@@ -234,8 +252,11 @@ def run_trial(trial, plan):
         raise ValueError('The experiment did not finish the matched epoch budget')
     curves = json.loads((output / 'training-curves.json').read_text())
     test = evaluate(model, cases['test'], index, config, output, 'test-best-predictions')
+    initialization_group = architecture if transition_pilot or config.get('dual_attention_pilot') else 'pretrained_d4_101'
+    if stage_pilot:
+        initialization_group = 'matched_two_stage_d4'
     result = dict(trial=trial['id'], seed=seed, **initial_details,
-                  initialization_group=architecture if transition_pilot or config.get('dual_attention_pilot') else 'pretrained_d4_101',
+                  initialization_group=initialization_group,
                   architecture=architecture, parameters=sum(x.numel() for x in model.parameters()),
                   initial_state_sha256=initial,
                   window_items=window_items, same_level_links=same_level, selection=selection, test=test,
@@ -245,7 +266,7 @@ def run_trial(trial, plan):
     return result
 
 
-def summarize(results, output, baseline=None):
+def summarize(results, output, baseline=None, matched_control=None):
     report = {'results': results}
     metrics = {f'{name}_{metric}': value for name, result in results.items() for metric, value in {
         'val_ndcg10': result['selection']['validation_ndcg10'],
@@ -261,7 +282,9 @@ def summarize(results, output, baseline=None):
                 metrics[f'{name}_test_{group}_ndcg10'] = result['test']['cohorts'][group]['ndcg10']
     if baseline is not None:
         control = baseline['trial']
-        report.update(control=control, results={control: baseline, **results})
+        report.update(control=matched_control or control, results={control: baseline, **results})
+        if matched_control is not None:
+            report['historical_reference'] = control
         metrics.update({f'{control}_val_ndcg10': baseline['selection']['validation_ndcg10'],
                         f'{control}_test_ndcg10': baseline['test']['metrics']['ndcg@10'],
                         f'{control}_warm_epoch_seconds': baseline['timing']['warm_epoch_median_seconds']})
