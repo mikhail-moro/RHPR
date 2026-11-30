@@ -134,6 +134,10 @@ def evaluate(model, cases, index, config, output, label):
     recent = repeats[:, -8:].any(axis=1)
     groups = {'recent_repeat': recent, 'older_repeat_only': repeats.any(axis=1) & ~recent,
               'no_repeat': ~repeats.any(axis=1)}
+    if config.get('transition_conv_pilot'):
+        familiar = ((contexts[:, :-1] == contexts[:, -1:]) & repeats[:, 1:]).any(axis=1)
+        older = groups['older_repeat_only']
+        groups.update(older_familiar_transition=older & familiar, older_no_familiar_transition=older & ~familiar)
     np.testing.assert_allclose(ndcg.mean(), metrics['ndcg@10'], atol=1e-10, rtol=0)
     return dict(metrics=metrics, prefix_hits_in_final_top10=prefix_hits.sum(axis=0).tolist(),
                 cohorts={name: dict(users=int(mask.sum()), ndcg10=float(ndcg[mask].mean()),
@@ -156,14 +160,20 @@ def run_trial(trial, plan):
     index = SidIndex.from_full_sids(sids, width=256)
     model = build_full_decoder(sids, config['generator'], seed, plan['source'])
     initial_details = {}
+    transition_pilot = config.get('transition_conv_pilot', False)
+    checkpoint_epoch = CHECKPOINT_EPOCH
+    if transition_pilot:
+        from rhpr.gr.yambda_transition_conv import START_EPOCH, routes
+
+        checkpoint_epoch = START_EPOCH
     if 'finetune_checkpoint' in plan:
         weights = Path(plan['finetune_checkpoint'])
         checkpoint = torch.load(weights, weights_only=True, map_location='cpu')
-        if checkpoint['epoch'] != CHECKPOINT_EPOCH:
+        if checkpoint['epoch'] != checkpoint_epoch:
             raise ValueError('Wrong D4 initialization epoch')
         model.load_state_dict(checkpoint['model'], strict=True)
         del checkpoint
-        initial_details.update(source_epoch=CHECKPOINT_EPOCH, initial_checkpoint_sha256=file_sha256(weights))
+        initial_details.update(source_epoch=checkpoint_epoch, initial_checkpoint_sha256=file_sha256(weights))
     else:
         dense_initializer = state_digest(dict(model.named_parameters()))
         if dense_initializer != plan['expected_seed_initialization']:
@@ -173,7 +183,13 @@ def run_trial(trial, plan):
     head_levels = None
     history_cache = history_prefill = None
     split_heads = config.get('dual_attention_pilot', False) and not config.get('level_heads_pilot', False)
-    if config.get('level_heads_pilot'):
+    if transition_pilot:
+        initial_details['base_initial_state_sha256'] = state_digest(dict(model.named_parameters()))
+        window_items, history_cache, history_prefill = routes(model, trial['id'])
+        same_level = False
+        architecture = 'packed_window4' if window_items == 4 else 'predecessor_conv_keys'
+        torch.manual_seed(seed)
+    elif config.get('level_heads_pilot'):
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES
 
         window_items, same_level = None, False
@@ -220,7 +236,7 @@ def run_trial(trial, plan):
     curves = json.loads((output / 'training-curves.json').read_text())
     test = evaluate(model, cases['test'], index, config, output, 'test-best-predictions')
     result = dict(trial=trial['id'], seed=seed, **initial_details,
-                  initialization_group=architecture if config.get('dual_attention_pilot') else 'pretrained_d4_101',
+                  initialization_group=architecture if transition_pilot or config.get('dual_attention_pilot') else 'pretrained_d4_101',
                   architecture=architecture, parameters=sum(x.numel() for x in model.parameters()),
                   initial_state_sha256=initial,
                   window_items=window_items, same_level_links=same_level, selection=selection, test=test,
@@ -241,6 +257,9 @@ def summarize(results, output, baseline=None):
     for name, result in results.items():
         if 'zero_shot_validation' in result:
             metrics[f'{name}_zero_shot_val_ndcg10'] = result['zero_shot_validation']['metrics']['ndcg@10']
+        for group in ('older_familiar_transition', 'older_no_familiar_transition'):
+            if group in result['test']['cohorts']:
+                metrics[f'{name}_test_{group}_ndcg10'] = result['test']['cohorts'][group]['ndcg10']
     if baseline is not None:
         control = baseline['trial']
         report.update(control=control, results={control: baseline, **results})

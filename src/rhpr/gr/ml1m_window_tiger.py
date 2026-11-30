@@ -743,7 +743,11 @@ def run(config, output):
             from rhpr.gr.yambda_masked_decoder import validate_finetune
 
             weight_source = locate_parent(config['finetune_parent'])
-            if config.get('prefill_finetune'):
+            if config.get('transition_conv_pilot'):
+                from rhpr.gr.yambda_transition_conv import validate_pilot
+
+                finetune_checkpoint = validate_pilot(config, weight_source)
+            elif config.get('prefill_finetune'):
                 from rhpr.gr.yambda_prefill_finetune import TRIALS
 
                 if config.get('dual_attention_pilot'):
