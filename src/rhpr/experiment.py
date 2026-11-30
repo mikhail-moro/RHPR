@@ -121,6 +121,11 @@ def run_experiment(
             raise ValueError('Yambda FlexAttention pilot requires an output directory')
         from rhpr.gr.yambda_flex_pilot import run
         return run(config, output_dir)
+    if kind == 'gr_yambda_d4_natten_pilot':
+        if output_dir is None:
+            raise ValueError('Yambda NATTEN pilot requires an output directory')
+        from rhpr.gr.yambda_natten_pilot import run
+        return run(config, output_dir)
     if kind in {'gr_ml1m_window_tiger', 'gr_yambda_window_tiger'}:
         if output_dir is None:
             raise ValueError('Window TIGER requires an output directory')

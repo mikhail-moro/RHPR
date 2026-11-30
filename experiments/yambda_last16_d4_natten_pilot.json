@@ -1,0 +1,23 @@
+{
+  "kind": "gr_yambda_d4_natten_pilot",
+  "name": "yambda_last16_d4_natten_pilot",
+  "seed": 317,
+  "kaggle": {
+    "machine_shape": "NvidiaTeslaT4",
+    "dataset_sources": ["carasik/rhpr-natten-cu130-runtime"]
+  },
+  "pilot": {
+    "items": 128,
+    "heads": 6,
+    "head_dim": 64,
+    "window_items": 4,
+    "batch_sizes": [1, 8, 16],
+    "warmup": 8,
+    "iterations": 30
+  },
+  "wheel": {
+    "path": "/kaggle/input/datasets/carasik/rhpr-natten-cu130-runtime/natten-0.21.6torch2110cu130-cp313-cp313-linux_x86_64.whl",
+    "filename": "natten-0.21.6+torch2110cu130-cp313-cp313-linux_x86_64.whl",
+    "sha256": "7f8727075b877a84b6c5049b09e02f56433405829e4e9366d4fff9c28c1a645e"
+  }
+}

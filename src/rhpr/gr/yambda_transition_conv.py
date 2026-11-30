@@ -96,6 +96,21 @@ def predecessor_delta(conv, normalized, tokens, right_padding):
     return F.pad(mixed, (0, 0, 2, 0)) * tokens[..., None]
 
 
+def attend_packed_window(q, k, v, keys, bias, right_padding, *, scale, dropout_p=0.0):
+    batch, length, heads, head_dim = q.shape
+    groups = keys.shape[1]
+    rows = torch.arange(batch, device=q.device)[:, None, None]
+    packed_q = F.pad(q, (0, 0, 0, 0, 2, right_padding))
+    packed_q = packed_q.reshape(batch * groups, SID_LEVELS, heads, head_dim).transpose(1, 2)
+    packed_k = k[rows, keys].flatten(0, 1).transpose(1, 2)
+    packed_v = v[rows, keys].flatten(0, 1).transpose(1, 2)
+    result = F.scaled_dot_product_attention(
+        packed_q, packed_k, packed_v, attn_mask=bias.to(q.dtype), scale=scale,
+        dropout_p=dropout_p)
+    result = result.transpose(1, 2).reshape(batch, groups * SID_LEVELS, heads, head_dim)
+    return result[:, 2:2 + length]
+
+
 def history_cache(model, tape, observed, *, window_items, conv_mode):
     from transformers.cache_utils import DynamicCache
 
@@ -105,8 +120,6 @@ def history_cache(model, tape, observed, *, window_items, conv_mode):
     keys, bias, tokens, right_padding = packed_window(observed, first, window_items)
     states = stack.dropout(tape)
     batch, length, _ = states.shape
-    groups = keys.shape[1]
-    rows = torch.arange(batch, device=tape.device)[:, None, None]
     for layer_idx, block in enumerate(stack.block):
         layer = block.layer[0]
         attention = layer.SelfAttention
@@ -126,14 +139,11 @@ def history_cache(model, tape, observed, *, window_items, conv_mode):
         # The last layer's historical outputs are never read by a subsequent block.
         if layer_idx == len(stack.block) - 1:
             break
-        q = F.pad(attention.q(normalized).reshape(shape), (0, 0, 0, 0, 2, right_padding))
-        q = q.reshape(batch * groups, SID_LEVELS, *shape[2:]).transpose(1, 2)
-        packed_k = k[rows, keys].flatten(0, 1).transpose(1, 2)
-        packed_v = v[rows, keys].flatten(0, 1).transpose(1, 2)
-        result = F.scaled_dot_product_attention(
-            q, packed_k, packed_v, attn_mask=bias.to(q.dtype), scale=attention.scaling,
+        result = attend_packed_window(
+            attention.q(normalized).reshape(shape), k, v, keys, bias, right_padding,
+            scale=attention.scaling,
             dropout_p=attention.dropout if model.training else 0.0)
-        result = result.transpose(1, 2).reshape(batch, groups * SID_LEVELS, -1)[:, 2:2 + length]
+        result = result.flatten(-2)
         states = clamp_fp16(states + layer.dropout(attention.o(result)))
         states = clamp_fp16(block.layer[-1](states))
     return cache
