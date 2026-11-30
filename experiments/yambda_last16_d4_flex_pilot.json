@@ -1,4 +1,11 @@
 {
+  "execution": {
+    "cpu_threads_per_worker": 1,
+    "kaggle_gpu": "T4",
+    "worker_devices": [
+      "cuda:0"
+    ]
+  },
   "expected_raw_case_sha256": {
     "validation": "26a82ce96da2fe03c68134c6e18c3104792c05b52d88a113b4617640f100c682"
   },

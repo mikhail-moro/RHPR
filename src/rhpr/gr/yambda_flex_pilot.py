@@ -1,6 +1,11 @@
 """Compare three attention implementations on the same frozen D4 history."""
+import argparse
 from functools import partial
+import json
+from pathlib import Path
 from statistics import median
+import subprocess
+import sys
 from time import perf_counter
 
 import numpy as np
@@ -165,13 +170,30 @@ def benchmark(model, batches, settings, output):
 
 def run(config, output):
     from rhpr.gr.pair_test import locate_parent
+    from rhpr.gr.study_parallel import worker_environment
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 5):
-        raise RuntimeError('This pilot requires a Turing GPU (SM 7.5)')
-    torch.set_num_threads(1)
     parent = locate_parent(config['frozen_parent'])
-    weight_source = locate_parent(config['weight_parent'])
+    weights = locate_parent(config['weight_parent']) / CHECKPOINT
     source = prepare_window_runtime(config, output)
+    plan = output / 'prefill-plan.json'
+    _write(plan, {'config': config, 'parent': str(parent), 'weights': str(weights),
+                  'source': str(source), 'output': str(output)})
+    # The offline bootstrap imports legacy Transformers in this process.
+    # A fresh interpreter selects the modern overlay before importing GRID.
+    env = worker_environment(config, {'device': 'cuda:0'})
+    subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.yambda_flex_pilot', str(plan)],
+                   env=env, check=True)
+    return json.loads((output / 'prefill-metrics.json').read_text())
+
+
+def run_worker(plan):
+    import transformers
+    from rhpr.gr.ml1m_devices import check_worker
+
+    config = plan['config']
+    check_worker(config, transformers.__version__)
+    torch.set_num_threads(1)
+    parent = Path(plan['parent'])
     index = np.load(parent / 'frozen-indexes/items-42.npy', allow_pickle=False)
     cases = load_cases(parent, config)['validation']
     settings = config['pilot']
@@ -179,12 +201,20 @@ def run(config, output):
     rows = np.random.default_rng(settings['sample_seed']).choice(len(cases[1]), size=count, replace=False)
     batches = {size: _model_batch(*(array[rows[:size]] for array in cases), index, 'cuda:0')
                for size in settings['batch_sizes']}
-    model = build_full_decoder(index, config['generator'], config['seed'], source)
-    checkpoint = torch.load(weight_source / CHECKPOINT, map_location='cpu', weights_only=True)
+    model = build_full_decoder(index, config['generator'], config['seed'], plan['source'])
+    checkpoint = torch.load(plan['weights'], map_location='cpu', weights_only=True)
     if checkpoint['epoch'] != 10:
         raise ValueError('Expected the selected W8 checkpoint at epoch 10')
     model.load_state_dict(checkpoint['model'], strict=True)
     model.eval().to(device='cuda:0', dtype=torch.float16)
-    _event('yambda_flex_prefill_start', device=torch.cuda.get_device_name(), cases=count)
+    _event('yambda_flex_prefill_start', device=torch.cuda.get_device_name(), cases=count,
+           transformers=transformers.__version__)
+    output = Path(plan['output'])
     metrics = benchmark(model, batches, settings, output)
-    return {'validation_histories': count, 'train_updates': 0, **metrics}
+    _write(output / 'prefill-metrics.json', {'validation_histories': count, 'train_updates': 0, **metrics})
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('plan', type=Path)
+    run_worker(json.loads(parser.parse_args().plan.read_text()))
