@@ -1,0 +1,100 @@
+{
+  "expected_raw_case_sha256": {
+    "validation": "26a82ce96da2fe03c68134c6e18c3104792c05b52d88a113b4617640f100c682"
+  },
+  "frozen_parent": {
+    "files": {
+      "frozen-indexes/items-42.npy": {
+        "sha256": "0c622f86540a7e31a54f815d14ce1d5616a0f0dbf67ed72573cb8debf9ddd942",
+        "size_bytes": 26221952
+      },
+      "prepared-cases/validation-cases.npz": {
+        "sha256": "cd5d4aa1d0bced68c20c03684ee2c569aef65ff352c225db2f555bd67b143006",
+        "size_bytes": 4802176
+      },
+      "run-manifest.json": {
+        "sha256": "28ce9d92caa07ae596e19a29cee83a2112551dbf503051030ab4bb92bca505aa",
+        "size_bytes": 6028
+      }
+    },
+    "git_sha": "e5ad9a1a80640584125b92883c3a6aba225fbbe0",
+    "kernel": "carasik/rhpr-yambda-last16-d4-window16-recent128"
+  },
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 256,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 6,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime"
+    ],
+    "kernel_sources": [
+      "carasik/rhpr-yambda-last16-d4-window16-recent128",
+      "carasik/rhpr-yambda-d4-prefill-finetune"
+    ],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "kind": "gr_yambda_d4_flex_pilot",
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "name": "yambda_last16_d4_flex_pilot",
+  "pilot": {
+    "batch_sizes": [
+      1,
+      8,
+      16
+    ],
+    "block_size": 64,
+    "iterations": 30,
+    "sample_seed": 317,
+    "warmup": 8,
+    "window_items": 8
+  },
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-yambda-d4-flex-pilot"
+  },
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "seed": 101,
+  "weight_parent": {
+    "files": {
+      "run-manifest.json": {
+        "sha256": "b5694bc3879f71516946c671c8d75f0fcbf61bfb3b6ecbe80d9fcc4276ef6fe7",
+        "size_bytes": 7075
+      },
+      "trials/window8_d4_101/generator-best.pt": {
+        "sha256": "0c7d03e2c400dd7cc6b8a6992fee6a58371b78451bf0a745b0b0bc68dcab0a6f",
+        "size_bytes": 9445553
+      }
+    },
+    "git_sha": "858b37bbea06c390cdf2150695f2741a229a3377",
+    "kernel": "carasik/rhpr-yambda-d4-prefill-finetune"
+  }
+}

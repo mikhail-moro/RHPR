@@ -696,13 +696,31 @@ def trial_metrics(results):
     return metrics
 
 
-def run(config, output):
-    from rhpr.gr.ae_suite import launch_workers
+def prepare_window_runtime(config, output):
     from rhpr.gr.grid import prepare_grid_source
-    from rhpr.gr.ml1m_devices import assignments_for, devices_for
-    from rhpr.gr.pair_test import locate_parent
     from rhpr.gr.resources import unpack_grid, verify_resources
     from rhpr.offline_runtime import resolve_dataset_directory
+
+    roots = {name: resolve_dataset_directory(config[name]['path']) for name in ('resources', 'modern_runtime')}
+    for name, root in roots.items():
+        verify_resources(root, config[name]['manifest_sha256'])
+    scratch = Path(config['resources']['scratch_path'])
+    source = prepare_grid_source(unpack_grid(roots['resources'] / 'grid-source.bin', scratch / 'original'),
+                                 scratch / 'grid')
+    overlay = scratch / 'modern-site'
+    with (output / 'modern-install.log').open('w') as log:
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-index', '--no-deps', '--no-cache-dir',
+                        '--no-compile', '--require-hashes', '--only-binary=:all:', '--target', str(overlay),
+                        '--find-links', str(roots['modern_runtime']), '-r', str(roots['modern_runtime'] / 'requirements-lock.txt')],
+                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
+    sys.path.insert(0, str(overlay))
+    return source
+
+
+def run(config, output):
+    from rhpr.gr.ae_suite import launch_workers
+    from rhpr.gr.ml1m_devices import assignments_for, devices_for
+    from rhpr.gr.pair_test import locate_parent
 
     yambda = config['kind'] == 'gr_yambda_window_tiger'
     frozen_yambda = yambda and 'frozen_parent' in config
@@ -797,20 +815,8 @@ def run(config, output):
     reused = import_pilot(config, locate_parent(config['pilot_parent']), output) if replication else {}
     if 'decoder_pilot_parent' in config:
         reused.update(import_decoder_pilot(config, locate_parent(config['decoder_pilot_parent']), output))
-    roots = {name: resolve_dataset_directory(config[name]['path']) for name in ('resources', 'modern_runtime')}
-    for name, root in roots.items():
-        verify_resources(root, config[name]['manifest_sha256'])
-    scratch = Path(config['resources']['scratch_path'])
-    source = prepare_grid_source(unpack_grid(roots['resources'] / 'grid-source.bin', scratch / 'original'),
-                                 scratch / 'grid')
+    source = prepare_window_runtime(config, output)
     (output / 'workers').mkdir(parents=True, exist_ok=True)
-    overlay = scratch / 'modern-site'
-    with (output / 'modern-install.log').open('w') as log:
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-index', '--no-deps', '--no-cache-dir',
-                        '--no-compile', '--require-hashes', '--only-binary=:all:', '--target', str(overlay),
-                        '--find-links', str(roots['modern_runtime']), '-r', str(roots['modern_runtime'] / 'requirements-lock.txt')],
-                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
-    sys.path.insert(0, str(overlay))
     if yambda and not frozen_yambda:
         from rhpr.gr.yambda_window_tiger import prepare
 
