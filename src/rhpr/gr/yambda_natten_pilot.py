@@ -185,9 +185,11 @@ def run(config, output):
         raise ValueError('NATTEN wheel is missing or differs from the pinned build')
     if torch.__version__ != '2.11.0+cu130' or torch.cuda.get_device_capability() != (7, 5):
         raise RuntimeError('Pilot requires the pinned PyTorch build on Turing')
-    target = '/kaggle/temp/rhpr-natten-site'
+    scratch = Path('/kaggle/temp')
+    scratch.mkdir(parents=True, exist_ok=True)
+    target = str(scratch / 'rhpr-natten-site')
     # Kaggle strips "+" from uploaded names. Pip needs the wheel's original tag.
-    tagged_wheel = Path('/kaggle/temp') / config['wheel']['filename']
+    tagged_wheel = scratch / config['wheel']['filename']
     if not tagged_wheel.exists():
         tagged_wheel.symlink_to(wheel)
     subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-index', '--no-deps',
