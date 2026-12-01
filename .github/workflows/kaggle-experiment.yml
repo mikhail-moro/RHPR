@@ -42,6 +42,11 @@ on:
         required: false
         default: false
         type: boolean
+      gpu_slot_wait_minutes:
+        description: Time to wait for a free GPU session before submission
+        required: false
+        default: "0"
+        type: string
 
 permissions:
   contents: read
@@ -101,6 +106,7 @@ jobs:
         env:
           OUTPUT_FILE_PATTERN: ${{ inputs.output_file_pattern }}
           SUBMIT_ONLY: ${{ inputs.submit_only }}
+          GPU_SLOT_WAIT_MINUTES: ${{ inputs.gpu_slot_wait_minutes || '0' }}
         shell: bash
         run: |
           kaggle_args=(
@@ -108,6 +114,7 @@ jobs:
             --kernel-id "$KAGGLE_KERNEL_ID"
             --output artifacts/kaggle
             --timeout-minutes "$TIMEOUT_MINUTES"
+            --gpu-slot-wait-minutes "$GPU_SLOT_WAIT_MINUTES"
             --output-file-pattern "$OUTPUT_FILE_PATTERN"
           )
           if [[ "$SUBMIT_ONLY" == "true" ]]; then

@@ -289,6 +289,30 @@ def collect_failed_outputs(
     (output / "terminal-status.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
+def push_kernel(command: list[str], gpu_slot_wait_minutes: int) -> subprocess.CompletedProcess[str]:
+    if not gpu_slot_wait_minutes:
+        return run(command)
+    deadline = time.monotonic() + gpu_slot_wait_minutes * 60
+    while True:
+        error = None
+        try:
+            response = run(command)
+        except subprocess.CalledProcessError as failure:
+            error = failure
+            response = failure
+        message = "\n".join(part for part in (response.stdout, response.stderr) if part)
+        at_capacity = re.search(r"maximum batch GPU session count of \d+ reached", message, re.IGNORECASE)
+        if not at_capacity or PUSH_VERSION_PATTERN.search(message):
+            if error is not None:
+                raise error
+            return response
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Kaggle GPU session limit persisted for the requested wait")
+        print("Kaggle GPU session limit reached. Waiting for a slot.", flush=True)
+        time.sleep(min(60, remaining))
+
+
 def execute(
     bundle: Path,
     kernel_id: str,
@@ -297,9 +321,12 @@ def execute(
     *,
     output_file_pattern: str | None = None,
     submit_only: bool = False,
+    gpu_slot_wait_minutes: int = 0,
 ) -> None:
     if timeout_minutes < 1 or timeout_minutes > 720:
         raise ValueError("timeout must be between 1 and 720 minutes")
+    if gpu_slot_wait_minutes < 0:
+        raise ValueError("GPU slot wait must be nonnegative")
     output_file_pattern = output_file_pattern or None
     if output_file_pattern is not None:
         re.compile(output_file_pattern)
@@ -322,8 +349,8 @@ def execute(
 
     # A submit-only workflow has no polling process left to enforce its limit.
     # Ask Kaggle to enforce the same runtime ceiling on the worker itself.
-    pushed = run(["kaggle", "kernels", "push", "-p", str(bundle),
-                  "--timeout", str(timeout_minutes * 60)])
+    pushed = push_kernel(["kaggle", "kernels", "push", "-p", str(bundle),
+                          "--timeout", str(timeout_minutes * 60)], gpu_slot_wait_minutes)
     print(pushed.stdout, end="")
     version_match = PUSH_VERSION_PATTERN.search(pushed.stdout)
     # Some Kaggle CLI failures print "Kernel push error" but exit with code 0.
@@ -401,6 +428,8 @@ def main() -> None:
     parser.add_argument("--kernel-id", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--timeout-minutes", type=int, default=360)
+    parser.add_argument("--gpu-slot-wait-minutes", type=int, default=0,
+                        help="Wait for a GPU slot only when Kaggle rejects a push for its session limit")
     parser.add_argument(
         "--submit-only", action="store_true",
         help="Return after submission without polling, cancelling, or collecting training results",
@@ -417,6 +446,7 @@ def main() -> None:
         args.timeout_minutes,
         output_file_pattern=args.output_file_pattern,
         submit_only=args.submit_only,
+        gpu_slot_wait_minutes=args.gpu_slot_wait_minutes,
     )
 
 

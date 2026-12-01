@@ -90,6 +90,22 @@ class KaggleSubmitOnlyTests(unittest.TestCase):
                     execute(bundle, "owner/kernel", root / "artifacts", 1, submit_only=True)
             run.assert_not_called()
 
+    def test_wait_retries_only_the_gpu_session_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            busy = subprocess.CompletedProcess([], 0, stdout="Maximum batch GPU session count of 2 reached.", stderr="")
+            pushed = subprocess.CompletedProcess([], 0, stdout="Kernel version 1 successfully pushed.", stderr="")
+            with patch("scripts.kaggle_job.run", side_effect=[busy, pushed]) as run, patch(
+                "scripts.kaggle_job.time.sleep"
+            ) as sleep:
+                execute(self.bundle(root), "owner/kernel", root / "artifacts", 90, submit_only=True,
+                        gpu_slot_wait_minutes=10)
+            self.assertEqual(run.call_count, 2)
+            sleep.assert_called_once_with(60)
+            report = json.loads((root / "artifacts" / "submission.json").read_text())
+            self.assertEqual(report["worker_timeout_seconds"], 5400)
+            self.assertEqual(report["kernel_version"], 1)
+
     def test_workflow_summary_distinguishes_submission_from_training_completion(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
