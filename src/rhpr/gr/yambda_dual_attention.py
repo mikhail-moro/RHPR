@@ -33,6 +33,13 @@ W8_STAGE_ROUTES = {
     'sa3_wide_d4_101': ('sa', 'sa', 'sa'),
     'w8_w8_w8_d4_101': ('swa', 'swa', 'swa'),
 }
+W8_RESUME_TRIALS = ('sa3_wide_d4_101', 'w8_w8_w8_d4_101')
+W8_PARALLEL_ROUTES = {
+    'parallel_w8_lia_d4_101': ('swa', 'lia'),
+    'parallel_w8_lia_w8_d4_101': ('swa', 'lia', 'swa'),
+    'parallel_w8_w8_w8_d4_101': ('swa', 'swa', 'swa'),
+    'parallel_w8_w8_d4_101': ('swa', 'swa'),
+}
 
 
 def validate_scratch_pilot(config, parent):
@@ -41,16 +48,24 @@ def validate_scratch_pilot(config, parent):
     trials = LEVEL_HEAD_ROUTES if config.get('level_heads_pilot') else TRIALS
     generator_overrides = None
     training_overrides = None
+    execution_overrides = None
     if config.get('two_stage_attention_pilot'):
         trials = STAGE_ROUTES
     if config.get('w8_stage_pilot'):
         trials = W8_STAGE_ROUTES
+        if 'w8_resume_source' in config:
+            trials = W8_RESUME_TRIALS
+        if config.get('w8_parallel_pilot'):
+            trials = W8_PARALLEL_ROUTES
         generator_overrides = {'num_heads': W8_STAGE_TOTAL_HEADS}
     if config.get('gpt2_window_pilot'):
-        from rhpr.gr.yambda_gpt2_window import TRIALS as GPT2_TRIALS
+        from rhpr.gr.yambda_gpt2_window import SID_TRIAL, TRIALS as GPT2_TRIALS
 
         trials = GPT2_TRIALS
         training_overrides = {'compile_training': None}
+        if config.get('gpt2_sid_window_pilot'):
+            trials = (SID_TRIAL,)
+            execution_overrides = {'kaggle_gpu': 'T4', 'worker_devices': ['cuda:0']}
     if config.get('local_qformer_pilot'):
         from rhpr.gr.yambda_qformer import TRIALS as QFORMER_TRIALS
 
@@ -62,7 +77,7 @@ def validate_scratch_pilot(config, parent):
     expected = [dict(id=name, predictor='d4_dual_attention', seed=101, decoder_window=None,
                      physical_batch_size=16) for name in trials]
     return validate_pinned_pilot(config, parent, expected, generator_overrides=generator_overrides,
-                                 training_overrides=training_overrides)
+                                 training_overrides=training_overrides, execution_overrides=execution_overrides)
 
 
 class StagedAttentionBlock(nn.Module):
@@ -94,7 +109,7 @@ class StagedAttentionBlock(nn.Module):
                 routed = routed[:, heads]
             bias = position_bias[:, heads]
             if self.parallel:
-                # Both branches read the same input. Add the residual only once.
+                # All branches read the same input. Add the residual only once.
                 output, _, _ = attention.SelfAttention(
                     attention.layer_norm(hidden_states), mask=routed, position_bias=bias,
                     past_key_values=past_key_values, **kwargs)
@@ -104,7 +119,7 @@ class StagedAttentionBlock(nn.Module):
                                                  position_bias=bias, past_key_values=past_key_values, **kwargs)
                 hidden_states = clamp_fp16(hidden_states)
         if self.parallel:
-            hidden_states = clamp_fp16(hidden_states + (deltas[0] + deltas[1]))
+            hidden_states = clamp_fp16(hidden_states + sum(deltas[1:], deltas[0]))
         return clamp_fp16(self.layer[-1](hidden_states)), position_bias, None
 
 
@@ -158,8 +173,7 @@ def split_attention(config, original, stage, layer_idx):
 
 def serialise_attention(model, *, stages=2, parallel=False):
     stack = model.decoder.decoder
-    if (len(stack.block) != 4 or stages not in (2, 3) or stack.config.num_heads % stages
-            or parallel and stages != 2):
+    if len(stack.block) != 4 or stages not in (2, 3) or stack.config.num_heads % stages:
         raise ValueError('Expected D4 with two or three equal-width attention stages')
     config = deepcopy(stack.config)
     config.num_heads //= stages

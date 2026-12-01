@@ -771,6 +771,13 @@ def run(config, output):
             from rhpr.gr.yambda_dual_attention import validate_scratch_pilot
 
             baseline = validate_scratch_pilot(config, parent)
+            if 'w8_resume_source' in config:
+                from rhpr.gr.yambda_w8_resume import locate_checkpoints
+
+                resume_trials = locate_checkpoints(config['w8_resume_source'])
+            if config.get('gpt2_sid_window_pilot'):
+                saved = locate_parent(config['gpt2_window_parent'])
+                baseline = json.loads((saved / 'trials/gpt2_w32_101/trial-result.json').read_text())
         elif 'continuation_parent' in config:
             ablation_parent = locate_parent(config['continuation_parent'])
             if config.get('frozen_encoder_pilot'):
@@ -854,10 +861,14 @@ def run(config, output):
         control = DENSE_STAGE_CONTROL if config.get('two_stage_attention_pilot') else None
         if config.get('w8_stage_pilot'):
             control = 'sa_d4_101'
+            if config.get('w8_parallel_pilot'):
+                control = 'parallel_w8_w8_d4_101'
+            if 'w8_resume_source' in config:
+                control = 'sa3_wide_d4_101'
         if config.get('gpt2_window_pilot'):
             from rhpr.gr.yambda_gpt2_window import DENSE_TRIAL
 
-            control = DENSE_TRIAL
+            control = None if config.get('gpt2_sid_window_pilot') else DENSE_TRIAL
         if config.get('local_qformer_pilot'):
             from rhpr.gr.yambda_qformer import W4_CONTROL
 

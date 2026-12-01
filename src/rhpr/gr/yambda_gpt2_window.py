@@ -9,6 +9,7 @@ from rhpr.gr.ml1m_full_decoder import build_full_decoder, embed_prefix, generate
 from rhpr.gr.ml1m_window_tiger import SID_LEVELS
 
 DENSE_TRIAL = 'gpt2_dense_101'
+SID_TRIAL = 'gpt2_sid_w8_global_101'
 TRIALS = {DENSE_TRIAL: None, 'gpt2_w32_101': 32}
 
 
@@ -68,30 +69,45 @@ def build_gpt2(sids, config, seed, source):
     return model
 
 
-def history_cache(model, tape, observed, *, window_size):
+def history_cache(model, tape, observed, *, window_size, sid_window=False):
     from transformers.cache_utils import DynamicCache
 
     stack = model.decoder.decoder
     cache = DynamicCache(config=stack.config)
     positions = torch.arange(tape.shape[1], device=tape.device)
-    padding = (~observed.bool()).sum(1, keepdim=True)
-    length = tape.shape[1]
-    packed = (positions + padding) % length
-    unpack = (positions - padding) % length
-    # Valid queries cannot see right padding in causal attention. Restore the
-    # original KV layout before dense readout so its observed mask still applies.
     states = stack.drop(tape + stack.wpe(positions))
-    states = states.gather(1, packed[..., None].expand_as(states))
+    unpack = None
+    mask = None
+    if sid_window:
+        from rhpr.gr.yambda_prefill_finetune import prefill_mask
+
+        mask = prefill_mask(observed, len(positions), window_items=window_size // SID_LEVELS,
+                            same_level=False, dense_boundary=False)
+        mask = mask | (~observed.bool()[:, None, :, None] & (positions[:, None] == positions))
+    else:
+        padding = (~observed.bool()).sum(1, keepdim=True)
+        length = tape.shape[1]
+        packed = (positions + padding) % length
+        unpack = (positions - padding) % length
+        # Valid queries cannot see right padding in causal attention.
+        states = states.gather(1, packed[..., None].expand_as(states))
     attend = CutlassHistory.apply if tape.is_cuda else reference_attention
     for layer_index, block in enumerate(stack.h):
         layer = block.attn
         qkv = layer.c_attn(block.ln_1(states))
         shape = (*qkv.shape[:2], 3, layer.num_heads, layer.head_dim)
         query, key, value = qkv.reshape(shape).unbind(dim=2)
-        keys = unpack[..., None, None].expand_as(key)
-        cache.update(key.gather(1, keys).transpose(1, 2), value.gather(1, keys).transpose(1, 2), layer_index)
-        output = attend(query, key, value, window_size, layer.attn_dropout.p if model.training else 0.0,
-                        layer.scaling)
+        dropout = layer.attn_dropout.p if model.training else 0.0
+        if mask is None:
+            indices = unpack[..., None, None].expand_as(key)
+            cache.update(key.gather(1, indices).transpose(1, 2),
+                         value.gather(1, indices).transpose(1, 2), layer_index)
+            output = attend(query, key, value, window_size, dropout, layer.scaling)
+        else:
+            query, key, value = (part.transpose(1, 2) for part in (query, key, value))
+            cache.update(key, value, layer_index)
+            output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask,
+                                                    dropout_p=dropout, scale=layer.scaling).transpose(1, 2)
         states = states + layer.resid_dropout(layer.c_proj(output.flatten(2)))
         states = states + block.mlp(block.ln_2(states))
     return cache
@@ -105,8 +121,8 @@ def grouped_readout(model, inputs, mask, cache, history_positions, query_positio
     return stack.ln_f(states).reshape(inputs.shape[0], -1, SID_LEVELS, inputs.shape[-1])
 
 
-def history_prefill(model, tape, observed, *, window_size):
-    cache = history_cache(model, tape[:, :-1], observed[:, :-1], window_size=window_size)
+def history_prefill(model, tape, observed, *, window_size, sid_window=False):
+    cache = history_cache(model, tape[:, :-1], observed[:, :-1], window_size=window_size, sid_window=sid_window)
     return model.decoder(sequence_embedding=tape[:, -1:], attention_mask=observed, encoder_output=None,
                          encoder_attention_mask=None, use_cache=True, past_key_values=cache)
 
@@ -125,7 +141,7 @@ def verify_cuda_kernel(window_size):
         torch.testing.assert_close(received, reference, atol=.003, rtol=.03)
 
 
-def benchmark(model, cases, sids, window_size, loss_fn):
+def benchmark(model, cases, sids, window_size, loss_fn, *, sid_window=False):
     from rhpr.gr.experiment import _autocast, _model_batch
     from rhpr.gr.yambda_flex_pilot import measure
 
@@ -135,7 +151,7 @@ def benchmark(model, cases, sids, window_size, loss_fn):
     train_rows = rng.choice(len(train[1]), 16, replace=False)
     val = _model_batch(*(part[val_rows] for part in validation), sids, 'cuda:0')
     batch = _model_batch(*(part[train_rows] for part in train), sids, 'cuda:0')
-    prefill = partial(history_cache, model, window_size=window_size)
+    prefill = partial(history_cache, model, window_size=window_size, sid_window=sid_window)
 
     def backward():
         model.zero_grad(set_to_none=True)
@@ -145,12 +161,14 @@ def benchmark(model, cases, sids, window_size, loss_fn):
         return loss
 
     with torch.random.fork_rng(devices=[0]):
-        verify_cuda_kernel(window_size)
+        if not sid_window:
+            verify_cuda_kernel(window_size)
         model.eval()
         with torch.inference_mode():
             _, scores = generate_next(model, val['attention_mask_encoder'][:2], val['input_ids'][:2],
                                       val['user_id'][:2],
-                                      history_prefill=partial(history_prefill, window_size=window_size))
+                                      history_prefill=partial(history_prefill, window_size=window_size,
+                                                              sid_window=sid_window))
             if not torch.isfinite(scores).all():
                 raise FloatingPointError('Nonfinite GPT-2 pilot beam scores in FP32')
         with torch.inference_mode(), _autocast('fp16', 'cuda:0'):
@@ -162,6 +180,9 @@ def benchmark(model, cases, sids, window_size, loss_fn):
         if not torch.isfinite(loss) or not all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None):
             raise FloatingPointError('Nonfinite GPT-2 pilot loss or gradients')
         model.zero_grad(set_to_none=True)
-    return dict(prefill_fp16_ms=prefill_ms, train_microbatch_forward_backward_fp16_ms=train_ms,
-                batch_rows=16, prefill_positions=tape.shape[1]-1, window_tokens=window_size,
-                cuda_kernel='aten._efficient_attention (CUTLASS)', parity_forward_backward_fp16=True)
+    report = dict(prefill_fp16_ms=prefill_ms, train_microbatch_forward_backward_fp16_ms=train_ms,
+                  batch_rows=16, prefill_positions=tape.shape[1]-1, window_tokens=window_size,
+                  cuda_kernel='masked_sdpa' if sid_window else 'aten._efficient_attention (CUTLASS)')
+    if not sid_window:
+        report['parity_forward_backward_fp16'] = True
+    return report

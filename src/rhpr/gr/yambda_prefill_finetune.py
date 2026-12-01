@@ -209,13 +209,17 @@ def run_trial(trial, plan):
     if gpt2_pilot:
         architecture = 'gpt2'
         window_items, same_level = None, False
-        window_tokens = gpt2.TRIALS[trial['id']]
-        history_cache = partial(gpt2.history_cache, window_size=window_tokens)
-        history_prefill = partial(gpt2.history_prefill, window_size=window_tokens)
+        sid_window = trial['id'] == gpt2.SID_TRIAL
+        window_tokens = 32 if sid_window else gpt2.TRIALS[trial['id']]
+        history_cache = partial(gpt2.history_cache, window_size=window_tokens, sid_window=sid_window)
+        history_prefill = partial(gpt2.history_prefill, window_size=window_tokens, sid_window=sid_window)
         readout = gpt2.grouped_readout
         split_heads = False
         initial_details.update(window_tokens=window_tokens, attention_heads=model.decoder.decoder.config.n_head,
                                position_encoding='learned_absolute')
+        if sid_window:
+            window_items = 8
+            initial_details.update(sid_aligned_window=True, global_user_bos=True)
     elif qformer_pilot:
         from rhpr.gr.yambda_qformer import TRIALS as LOCAL_TRIALS, configure, item_training_loss
 
@@ -231,11 +235,13 @@ def run_trial(trial, plan):
         same_level = False
         torch.manual_seed(seed)
     elif stage_pilot or wide_stage_pilot:
-        from rhpr.gr.yambda_dual_attention import (STAGE_ROUTES, SWA_WINDOW_ITEMS, W8_STAGE_ROUTES, WIDE_WINDOW_ITEMS,
+        from rhpr.gr.yambda_dual_attention import (STAGE_ROUTES, SWA_WINDOW_ITEMS, W8_PARALLEL_ROUTES, W8_STAGE_ROUTES,
+                                                  WIDE_WINDOW_ITEMS,
                                                   serialise_attention, stage_attention_mask)
 
         if wide_stage_pilot:
-            stages, parallel = W8_STAGE_ROUTES[trial['id']], False
+            parallel = config.get('w8_parallel_pilot', False)
+            stages = (W8_PARALLEL_ROUTES if parallel else W8_STAGE_ROUTES)[trial['id']]
             window = WIDE_WINDOW_ITEMS
         else:
             stages, parallel = STAGE_ROUTES[trial['id']]
@@ -296,12 +302,18 @@ def run_trial(trial, plan):
     if gpt2_pilot:
         from rhpr.gr.experiment import _event
 
-        timings = gpt2.benchmark(model, cases, sids, window_tokens, loss_fn)
+        timings = gpt2.benchmark(model, cases, sids, window_tokens, loss_fn, sid_window=sid_window)
+        if sid_window:
+            simple_cache = partial(gpt2.history_cache, window_size=window_tokens)
+            simple_loss = partial(training_loss, **route, history_cache=simple_cache, readout=readout)
+            timings['simple_window_same_device'] = gpt2.benchmark(model, cases, sids, window_tokens, simple_loss)
         _write(output / 'benchmark.json', timings)
         initial_details['benchmark'] = timings
         _event('yambda_gpt2_window_benchmark', trial=trial['id'], **timings)
+    resume = plan.get('resume_trials', {}).get(trial['id'])
     selection = _train_generator(model, root, index, {**config, 'active_trial': trial}, output, 'cuda:0',
-                                 example_builder=lambda _, __, split: cases[split], loss_fn=loss_fn)
+                                 example_builder=lambda _, __, split: cases[split], loss_fn=loss_fn,
+                                 resume_from=resume)
     epochs = config['training']['max_epochs']
     batch_size = config['training']['batch_size']
     expected_steps = epochs * ((len(cases['train'][1]) + batch_size - 1) // batch_size)
@@ -338,6 +350,8 @@ def summarize(results, output, baseline=None, matched_control=None):
             benchmark = result['benchmark']
             for key in ('prefill_fp16_ms', 'train_microbatch_forward_backward_fp16_ms'):
                 metrics[f'{name}_{key}'] = benchmark[key]
+                if 'simple_window_same_device' in benchmark:
+                    metrics[f'{name}_simple_window_{key}'] = benchmark['simple_window_same_device'][key]
         if 'zero_shot_validation' in result:
             metrics[f'{name}_zero_shot_val_ndcg10'] = result['zero_shot_validation']['metrics']['ndcg@10']
         for group in ('older_familiar_transition', 'older_no_familiar_transition'):
@@ -348,8 +362,11 @@ def summarize(results, output, baseline=None, matched_control=None):
         report.update(control=matched_control or control, results={control: baseline, **results})
         if matched_control is not None:
             report['historical_reference'] = control
+        warm_seconds = baseline.get('warm_epoch_seconds')
+        if warm_seconds is None:
+            warm_seconds = baseline['timing']['warm_epoch_median_seconds']
         metrics.update({f'{control}_val_ndcg10': baseline['selection']['validation_ndcg10'],
                         f'{control}_test_ndcg10': baseline['test']['metrics']['ndcg@10'],
-                        f'{control}_warm_epoch_seconds': baseline['timing']['warm_epoch_median_seconds']})
+                        f'{control}_warm_epoch_seconds': warm_seconds})
     _write(output / 'study-summary.json', report)
     return metrics
