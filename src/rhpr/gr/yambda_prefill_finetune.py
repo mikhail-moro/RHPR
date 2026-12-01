@@ -73,7 +73,7 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
                   history_cache=None, history_mask=None):
     """Share sparse history; each target has its own four dense causal queries."""
     tape, observed = target_tape(model, batch)
-    _, length, hidden = tape.shape
+    _, length, _ = tape.shape
     target_queries = batch['future_ids'].shape[1] * SID_LEVELS
     # Build historical K/V once, with no dense boundary in the shared branch.
     # Every target would see a different boundary in autoregressive inference.
@@ -99,28 +99,35 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     in_group = (groups[:, None] == groups) & (within[:, None] >= within)
     mask = torch.cat((cached, in_group.expand(observed.shape[0], -1, -1)), dim=-1)[:, None]
 
+    return grouped_readout(model, tape[:, -target_queries:], mask, cache, positions, query_positions)
+
+
+def grouped_readout(model, inputs, mask, cache, history_positions, query_positions):
     stack = model.decoder.decoder
     attention = stack.block[0].layer[0].SelfAttention
-    key_positions = torch.cat((positions, query_positions))
+    key_positions = torch.cat((history_positions, query_positions))
     relative = key_positions - query_positions[:, None]
     buckets = attention._relative_position_bucket(relative, bidirectional=False,
                                                   num_buckets=attention.relative_attention_num_buckets,
                                                   max_distance=attention.relative_attention_max_distance)
     bias = attention.relative_attention_bias(buckets).permute(2, 0, 1)[None]
-    current = stack.dropout(tape[:, -target_queries:])
+    current = stack.dropout(inputs)
     for block in stack.block:
         current, _, _ = block(current, attention_mask=mask, position_bias=bias, past_key_values=cache)
     current = stack.dropout(stack.final_layer_norm(current))
-    return current.reshape(tape.shape[0], -1, SID_LEVELS, hidden)
+    return current.reshape(inputs.shape[0], -1, SID_LEVELS, inputs.shape[-1])
+
+
+def sid_loss(model, states, targets):
+    return sum(F.cross_entropy(head(states[:, :, level]).flatten(0, 1), targets[:, :, level].flatten())
+               for level, head in enumerate(model.decoder.decoder_mlp))
 
 
 def training_loss(model, batch, *, window_items, same_level, split_heads=False, head_levels=None,
                   history_cache=None, history_mask=None):
     states = target_states(model, batch, window_items=window_items, same_level=same_level, split_heads=split_heads,
                            head_levels=head_levels, history_cache=history_cache, history_mask=history_mask)
-    targets = batch['future_ids']
-    return sum(F.cross_entropy(head(states[:, :, level]).flatten(0, 1), targets[:, :, level].flatten())
-               for level, head in enumerate(model.decoder.decoder_mlp))
+    return sid_loss(model, states, batch['future_ids'])
 
 
 def evaluate(model, cases, index, config, output, label):
@@ -136,7 +143,7 @@ def evaluate(model, cases, index, config, output, label):
     recent = repeats[:, -8:].any(axis=1)
     groups = {'recent_repeat': recent, 'older_repeat_only': repeats.any(axis=1) & ~recent,
               'no_repeat': ~repeats.any(axis=1)}
-    if config.get('transition_conv_pilot') or config.get('two_stage_attention_pilot'):
+    if any(config.get(name) for name in ('transition_conv_pilot', 'two_stage_attention_pilot', 'local_qformer_pilot')):
         familiar = ((contexts[:, :-1] == contexts[:, -1:]) & repeats[:, 1:]).any(axis=1)
         older = groups['older_repeat_only']
         groups.update(older_familiar_transition=older & familiar, older_no_familiar_transition=older & ~familiar)
@@ -164,6 +171,7 @@ def run_trial(trial, plan):
     initial_details = {}
     transition_pilot = config.get('transition_conv_pilot', False)
     stage_pilot = config.get('two_stage_attention_pilot', False)
+    qformer_pilot = config.get('local_qformer_pilot', False)
     checkpoint_epoch = CHECKPOINT_EPOCH
     if transition_pilot:
         from rhpr.gr.yambda_transition_conv import START_EPOCH, routes
@@ -184,10 +192,19 @@ def run_trial(trial, plan):
         initial_details['dense_initializer_sha256'] = dense_initializer
     architecture = 'single_attention'
     head_levels = None
-    history_cache = history_prefill = None
+    history_cache = history_prefill = item_history_cache = None
     stage_mask = None
     split_heads = config.get('dual_attention_pilot', False) and not (config.get('level_heads_pilot') or stage_pilot)
-    if transition_pilot:
+    if qformer_pilot:
+        from rhpr.gr.yambda_qformer import TRIALS as LOCAL_TRIALS, configure, item_training_loss
+
+        kind = LOCAL_TRIALS[trial['id']]
+        architecture = f'local_{kind}_queries_lia' if kind else 'item_boundary_window4'
+        window_items, same_level = (2, True) if kind else (4, False)
+        details, item_history_cache = configure(model, trial['id'], seed)
+        initial_details.update(details)
+        split_heads = False
+    elif transition_pilot:
         initial_details['base_initial_state_sha256'] = state_digest(dict(model.named_parameters()))
         architecture, window_items, history_cache, history_prefill = routes(model, trial['id'])
         same_level = False
@@ -233,18 +250,21 @@ def run_trial(trial, plan):
     initial = state_digest(dict(model.named_parameters()))
     route = dict(window_items=window_items, same_level=same_level, split_heads=split_heads, head_levels=head_levels)
     mask_builder = stage_mask
-    if mask_builder is None and history_prefill is None:
+    if mask_builder is None and history_prefill is None and item_history_cache is None:
         mask_builder = partial(prefill_mask, **route)
-    model.generate = partial(generate_next, model, mask_builder=mask_builder, history_prefill=history_prefill)
+    model.generate = partial(generate_next, model, mask_builder=mask_builder, history_prefill=history_prefill,
+                             item_history_cache=item_history_cache)
     model.to('cuda:0')
     if 'finetune_checkpoint' in plan:
         zero_shot = evaluate(model, cases['validation'], index, config, output, 'zero-shot-validation')
         _write(output / 'zero-shot-validation.json', zero_shot)
         initial_details['zero_shot_validation'] = zero_shot
+    if qformer_pilot:
+        loss_fn = partial(item_training_loss, cache_history=item_history_cache)
+    else:
+        loss_fn = partial(training_loss, **route, history_cache=history_cache, history_mask=stage_mask)
     selection = _train_generator(model, root, index, {**config, 'active_trial': trial}, output, 'cuda:0',
-                                 example_builder=lambda _, __, split: cases[split],
-                                 loss_fn=partial(training_loss, **route, history_cache=history_cache,
-                                                 history_mask=stage_mask))
+                                 example_builder=lambda _, __, split: cases[split], loss_fn=loss_fn)
     epochs = config['training']['max_epochs']
     batch_size = config['training']['batch_size']
     expected_steps = epochs * ((len(cases['train'][1]) + batch_size - 1) // batch_size)

@@ -62,11 +62,19 @@ def full_decoder_loss(model, batch, mask_builder=None):
                for level, head in enumerate(model.decoder.decoder_mlp))
 
 
-def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, history_prefill=None):
+def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, history_prefill=None,
+                  item_history_cache=None):
     import torch
 
     tape, mask = embed_prefix(model, input_ids, attention_mask, user_id)
-    if history_prefill is None:
+    if item_history_cache is not None:
+        cache = item_history_cache(model, tape, mask)
+        mask = torch.nn.functional.pad(mask, (0, 1), value=1)
+        start = model.decoder.bos_token.expand(tape.shape[0], 1, -1)
+        hidden, cache = model.decoder(sequence_embedding=start, attention_mask=mask,
+                                      encoder_output=None, encoder_attention_mask=None,
+                                      use_cache=True, past_key_values=cache)
+    elif history_prefill is None:
         route = mask if mask_builder is None else mask_builder(mask, tape.shape[1])
         hidden, cache = model.decoder(sequence_embedding=tape, attention_mask=route,
                                       encoder_output=None, encoder_attention_mask=None,

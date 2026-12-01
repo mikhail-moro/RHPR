@@ -22,6 +22,7 @@ class YambdaPrefillTest(unittest.TestCase):
         from rhpr.gr.yambda_aggregate_heads import aggregate_cache, aggregate_prefill, enable_summary_mlp
         from rhpr.gr.yambda_dual_attention import (LEVEL_HEAD_ROUTES, STAGE_ROUTES,
                                                   serialise_attention, stage_attention_mask)
+        from rhpr.gr.yambda_qformer import TRIALS as LOCAL_TRIALS, configure, item_target_states
         from rhpr.gr.yambda_prefill_finetune import PREFILL_ROUTES, prefill_mask, target_states, target_tape
 
         config = T5Config(d_model=8, d_kv=4, d_ff=16, num_heads=6, num_layers=4, dropout_rate=0.0,
@@ -119,6 +120,25 @@ class YambdaPrefillTest(unittest.TestCase):
                 self.assertEqual(torch.where(mask[0, -1, 22])[0].tolist(), keys[stages[1]])
                 with torch.inference_mode():
                     check_route(dict(window_items=None, same_level=False, history_mask=mask_fn))
+        for name in LOCAL_TRIALS:
+            with self.subTest(item_boundary=name):
+                model.decoder = deepcopy(base)
+                _, cache_history = configure(model, name, 101)
+                with torch.inference_mode():
+                    tape, seen = target_tape(model, batch)
+                    grouped = item_target_states(model, batch, cache_history=cache_history)
+                    for target, end in enumerate((tape.shape[1] - 7, tape.shape[1] - 3)):
+                        cache = cache_history(model, tape[:, :end], seen[:, :end])
+                        inputs = [model.decoder.bos_token.expand(tape.shape[0], 1, -1),
+                                  *tape[:, end:end + 3].split(1, dim=1)]
+                        for level, current in enumerate(inputs):
+                            observed_prefix = torch.nn.functional.pad(seen[:, :end], (0, level + 1), value=1)
+                            expected, cache = model.decoder(current, observed_prefix, True, cache)
+                            torch.testing.assert_close(grouped[:, target, level], expected[:, 0])
+                    changed = targets.clone()
+                    changed[:, 0, -1] = (changed[:, 0, -1] + 1) % 9
+                    recoded = item_target_states(model, {**batch, 'future_ids': changed}, cache_history=cache_history)
+                    torch.testing.assert_close(grouped[:, 0], recoded[:, 0])
         model.decoder = base
         serialise_attention(model)
         model.decoder.eval()

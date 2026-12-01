@@ -850,6 +850,14 @@ def run(config, output):
         from rhpr.gr.yambda_prefill_finetune import summarize as summarize_dual
 
         control = DENSE_STAGE_CONTROL if config.get('two_stage_attention_pilot') else None
+        if config.get('local_qformer_pilot'):
+            from rhpr.gr.yambda_qformer import W4_CONTROL
+
+            control = W4_CONTROL
+            shared = {row['local_shared_initialization_sha256']
+                      for name, row in summary['results'].items() if name != control}
+            if len(shared) != 1:
+                raise ValueError('Local attention projections must share their initialization')
         return summarize_dual(summary['results'], output, baseline=baseline, matched_control=control)
     if tail_pilot:
         results = summary['results']

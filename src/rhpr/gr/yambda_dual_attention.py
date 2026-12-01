@@ -26,6 +26,10 @@ def validate_scratch_pilot(config, parent):
     trials = LEVEL_HEAD_ROUTES if config.get('level_heads_pilot') else TRIALS
     if config.get('two_stage_attention_pilot'):
         trials = STAGE_ROUTES
+    if config.get('local_qformer_pilot'):
+        from rhpr.gr.yambda_qformer import TRIALS as QFORMER_TRIALS
+
+        trials = QFORMER_TRIALS
     if config.get('item_aggregate_pilot'):
         from rhpr.gr.yambda_aggregate_heads import AGGREGATE_TRIALS
 
