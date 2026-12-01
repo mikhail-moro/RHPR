@@ -70,7 +70,7 @@ def target_tape(model, batch):
 
 
 def target_states(model, batch, *, window_items, same_level, split_heads=False, head_levels=None,
-                  history_cache=None, history_mask=None):
+                  history_cache=None, history_mask=None, readout=None):
     """Share sparse history; each target has its own four dense causal queries."""
     tape, observed = target_tape(model, batch)
     _, length, _ = tape.shape
@@ -99,7 +99,8 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     in_group = (groups[:, None] == groups) & (within[:, None] >= within)
     mask = torch.cat((cached, in_group.expand(observed.shape[0], -1, -1)), dim=-1)[:, None]
 
-    return grouped_readout(model, tape[:, -target_queries:], mask, cache, positions, query_positions)
+    decode = grouped_readout if readout is None else readout
+    return decode(model, tape[:, -target_queries:], mask, cache, positions, query_positions)
 
 
 def grouped_readout(model, inputs, mask, cache, history_positions, query_positions):
@@ -124,9 +125,10 @@ def sid_loss(model, states, targets):
 
 
 def training_loss(model, batch, *, window_items, same_level, split_heads=False, head_levels=None,
-                  history_cache=None, history_mask=None):
+                  history_cache=None, history_mask=None, readout=None):
     states = target_states(model, batch, window_items=window_items, same_level=same_level, split_heads=split_heads,
-                           head_levels=head_levels, history_cache=history_cache, history_mask=history_mask)
+                           head_levels=head_levels, history_cache=history_cache, history_mask=history_mask,
+                           readout=readout)
     return sid_loss(model, states, batch['future_ids'])
 
 
@@ -144,7 +146,7 @@ def evaluate(model, cases, index, config, output, label):
     groups = {'recent_repeat': recent, 'older_repeat_only': repeats.any(axis=1) & ~recent,
               'no_repeat': ~repeats.any(axis=1)}
     if any(config.get(name) for name in ('transition_conv_pilot', 'two_stage_attention_pilot',
-                                         'local_qformer_pilot', 'w8_stage_pilot')):
+                                         'local_qformer_pilot', 'w8_stage_pilot', 'gpt2_window_pilot')):
         familiar = ((contexts[:, :-1] == contexts[:, -1:]) & repeats[:, 1:]).any(axis=1)
         older = groups['older_repeat_only']
         groups.update(older_familiar_transition=older & familiar, older_no_familiar_transition=older & ~familiar)
@@ -170,7 +172,13 @@ def run_trial(trial, plan):
     index = SidIndex.from_full_sids(sids, width=256)
     generator = config['generator']
     wide_stage_pilot = config.get('w8_stage_pilot', False)
-    model = build_full_decoder(sids, generator, seed, plan['source'])
+    gpt2_pilot = config.get('gpt2_window_pilot', False)
+    build = build_full_decoder
+    if gpt2_pilot:
+        from rhpr.gr import yambda_gpt2_window as gpt2
+
+        build = gpt2.build_gpt2
+    model = build(sids, generator, seed, plan['source'])
     initial_details = {}
     transition_pilot = config.get('transition_conv_pilot', False)
     stage_pilot = config.get('two_stage_attention_pilot', False)
@@ -196,9 +204,19 @@ def run_trial(trial, plan):
     architecture = 'single_attention'
     head_levels = None
     history_cache = history_prefill = item_history_cache = None
-    stage_mask = None
+    stage_mask = readout = None
     split_heads = config.get('dual_attention_pilot', False) and not (config.get('level_heads_pilot') or stage_pilot)
-    if qformer_pilot:
+    if gpt2_pilot:
+        architecture = 'gpt2'
+        window_items, same_level = None, False
+        window_tokens = gpt2.TRIALS[trial['id']]
+        history_cache = partial(gpt2.history_cache, window_size=window_tokens)
+        history_prefill = partial(gpt2.history_prefill, window_size=window_tokens)
+        readout = gpt2.grouped_readout
+        split_heads = False
+        initial_details.update(window_tokens=window_tokens, attention_heads=model.decoder.decoder.config.n_head,
+                               position_encoding='learned_absolute')
+    elif qformer_pilot:
         from rhpr.gr.yambda_qformer import TRIALS as LOCAL_TRIALS, configure, item_training_loss
 
         kind = LOCAL_TRIALS[trial['id']]
@@ -273,7 +291,15 @@ def run_trial(trial, plan):
     if qformer_pilot:
         loss_fn = partial(item_training_loss, cache_history=item_history_cache)
     else:
-        loss_fn = partial(training_loss, **route, history_cache=history_cache, history_mask=stage_mask)
+        loss_fn = partial(training_loss, **route, history_cache=history_cache, history_mask=stage_mask,
+                          readout=readout)
+    if gpt2_pilot:
+        from rhpr.gr.experiment import _event
+
+        timings = gpt2.benchmark(model, cases, sids, window_tokens, loss_fn)
+        _write(output / 'benchmark.json', timings)
+        initial_details['benchmark'] = timings
+        _event('yambda_gpt2_window_benchmark', trial=trial['id'], **timings)
     selection = _train_generator(model, root, index, {**config, 'active_trial': trial}, output, 'cuda:0',
                                  example_builder=lambda _, __, split: cases[split], loss_fn=loss_fn)
     epochs = config['training']['max_epochs']
@@ -308,6 +334,10 @@ def summarize(results, output, baseline=None, matched_control=None):
         'warm_epoch_seconds': result['warm_epoch_seconds'],
     }.items()}
     for name, result in results.items():
+        if 'benchmark' in result:
+            benchmark = result['benchmark']
+            for key in ('prefill_fp16_ms', 'train_microbatch_forward_backward_fp16_ms'):
+                metrics[f'{name}_{key}'] = benchmark[key]
         if 'zero_shot_validation' in result:
             metrics[f'{name}_zero_shot_val_ndcg10'] = result['zero_shot_validation']['metrics']['ndcg@10']
         for group in ('older_familiar_transition', 'older_no_familiar_transition'):

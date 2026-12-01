@@ -40,11 +40,17 @@ def validate_scratch_pilot(config, parent):
 
     trials = LEVEL_HEAD_ROUTES if config.get('level_heads_pilot') else TRIALS
     generator_overrides = None
+    training_overrides = None
     if config.get('two_stage_attention_pilot'):
         trials = STAGE_ROUTES
     if config.get('w8_stage_pilot'):
         trials = W8_STAGE_ROUTES
         generator_overrides = {'num_heads': W8_STAGE_TOTAL_HEADS}
+    if config.get('gpt2_window_pilot'):
+        from rhpr.gr.yambda_gpt2_window import TRIALS as GPT2_TRIALS
+
+        trials = GPT2_TRIALS
+        training_overrides = {'compile_training': None}
     if config.get('local_qformer_pilot'):
         from rhpr.gr.yambda_qformer import TRIALS as QFORMER_TRIALS
 
@@ -55,7 +61,8 @@ def validate_scratch_pilot(config, parent):
         trials = (*LEVEL_HEAD_ROUTES, *AGGREGATE_TRIALS)
     expected = [dict(id=name, predictor='d4_dual_attention', seed=101, decoder_window=None,
                      physical_batch_size=16) for name in trials]
-    return validate_pinned_pilot(config, parent, expected, generator_overrides=generator_overrides)
+    return validate_pinned_pilot(config, parent, expected, generator_overrides=generator_overrides,
+                                 training_overrides=training_overrides)
 
 
 class StagedAttentionBlock(nn.Module):

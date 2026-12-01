@@ -125,12 +125,14 @@ def validate_pilot(config, parent, *, modes=MODES, predictor='item_decoder', tri
     return validate_pinned_pilot(config, parent, expected)
 
 
-def validate_pinned_pilot(config, parent, expected, *, generator_overrides=None):
+def validate_pinned_pilot(config, parent, expected, *, generator_overrides=None, training_overrides=None):
     reference = json.loads((parent / 'run-manifest.json').read_text())['config']
     generator = {**reference['generator'], **(generator_overrides or {})}
-    shared = ('training', 'data', 'evaluation', 'execution', 'expected_raw_case_sha256',
+    training = {**reference['training'], **(training_overrides or {})}
+    shared = ('data', 'evaluation', 'execution', 'expected_raw_case_sha256',
               'targets_per_user', 'quantizer', 'quantizer_seed')
-    if (config['generator'] != generator or any(config[key] != reference[key] for key in shared)
+    if (config['generator'] != generator or config['training'] != training
+            or any(config[key] != reference[key] for key in shared)
             or config['trials'] != expected
             or config['seed'] != 101 or config['generator_seeds'] != [101]
             or reference['training']['max_epochs'] != 30):
