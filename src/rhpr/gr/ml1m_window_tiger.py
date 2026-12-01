@@ -850,6 +850,8 @@ def run(config, output):
         from rhpr.gr.yambda_prefill_finetune import summarize as summarize_dual
 
         control = DENSE_STAGE_CONTROL if config.get('two_stage_attention_pilot') else None
+        if config.get('w8_stage_pilot'):
+            control = 'sa_d4_101'
         if config.get('local_qformer_pilot'):
             from rhpr.gr.yambda_qformer import W4_CONTROL
 

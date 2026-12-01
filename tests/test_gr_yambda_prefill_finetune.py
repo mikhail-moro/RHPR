@@ -29,7 +29,7 @@ class YambdaPrefillTest(unittest.TestCase):
                           is_decoder=True, is_encoder_decoder=False, attn_implementation='sdpa')
 
         class Decoder(nn.Module):
-            def __init__(self):
+            def __init__(self, config=config):
                 super().__init__()
                 self.decoder = T5Stack(config)
                 self.bos_token = nn.Parameter(torch.zeros(1, 8))
@@ -120,6 +120,29 @@ class YambdaPrefillTest(unittest.TestCase):
                 self.assertEqual(torch.where(mask[0, -1, 22])[0].tolist(), keys[stages[1]])
                 with torch.inference_mode():
                     check_route(dict(window_items=None, same_level=False, history_mask=mask_fn))
+        wide = deepcopy(config)
+        wide.num_heads = 12
+        model.decoder = Decoder(wide).eval()
+        serialise_attention(model, stages=3)
+        mask_fn = partial(stage_attention_mask, stages=('swa', 'lia', 'swa'),
+                          window_items=8, heads_per_stage=4)
+        full = torch.ones((1, 42), dtype=torch.bool)
+        mask = mask_fn(full, 42, dense_boundary=False)
+        self.assertEqual(mask.shape, (1, 12, 42, 42))
+        self.assertEqual(torch.where(mask[0, 0, 38])[0].tolist(), [0, 1, *range(10, 39)])
+        self.assertEqual(torch.where(mask[0, 4, 38])[0].tolist(), [0, 1, *range(2, 39, 4)])
+        torch.testing.assert_close(mask[:, :4], mask[:, 8:])
+        with torch.inference_mode():
+            check_route(dict(window_items=None, same_level=False, history_mask=mask_fn))
+            tape, seen = target_tape(model, batch)
+            end = tape.shape[1] - 4
+            history = mask_fn(seen[:, :end], end, dense_boundary=False)
+            _, cache = model.decoder(tape[:, :end], history, True, None)
+            self.assertEqual(len(cache.layers), 12)
+            expected, cache = model.decoder(tape[:, end:end + 1], seen[:, :end + 1], True, cache)
+            self.assertTrue(all(cache.get_seq_length(i) == end + 1 for i in range(12)))
+            hidden = target_states(model, batch, window_items=None, same_level=False, history_mask=mask_fn)
+            torch.testing.assert_close(hidden[:, -1, 0], expected[:, 0])
         for name in LOCAL_TRIALS:
             with self.subTest(item_boundary=name):
                 model.decoder = deepcopy(base)

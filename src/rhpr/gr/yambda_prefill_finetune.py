@@ -143,7 +143,8 @@ def evaluate(model, cases, index, config, output, label):
     recent = repeats[:, -8:].any(axis=1)
     groups = {'recent_repeat': recent, 'older_repeat_only': repeats.any(axis=1) & ~recent,
               'no_repeat': ~repeats.any(axis=1)}
-    if any(config.get(name) for name in ('transition_conv_pilot', 'two_stage_attention_pilot', 'local_qformer_pilot')):
+    if any(config.get(name) for name in ('transition_conv_pilot', 'two_stage_attention_pilot',
+                                         'local_qformer_pilot', 'w8_stage_pilot')):
         familiar = ((contexts[:, :-1] == contexts[:, -1:]) & repeats[:, 1:]).any(axis=1)
         older = groups['older_repeat_only']
         groups.update(older_familiar_transition=older & familiar, older_no_familiar_transition=older & ~familiar)
@@ -167,7 +168,15 @@ def run_trial(trial, plan):
     cases = load_cases(root, config)
     sids = np.load(root / 'frozen-indexes/items-42.npy', allow_pickle=False)
     index = SidIndex.from_full_sids(sids, width=256)
-    model = build_full_decoder(sids, config['generator'], seed, plan['source'])
+    generator = config['generator']
+    wide_stage_pilot = config.get('w8_stage_pilot', False)
+    if wide_stage_pilot:
+        from rhpr.gr.yambda_dual_attention import W8_STAGE_ROUTES, WIDE_STAGE_HEADS
+
+        stages = W8_STAGE_ROUTES[trial['id']]
+        if len(stages) > 1:
+            generator = {**generator, 'num_heads': len(stages) * WIDE_STAGE_HEADS}
+    model = build_full_decoder(sids, generator, seed, plan['source'])
     initial_details = {}
     transition_pilot = config.get('transition_conv_pilot', False)
     stage_pilot = config.get('two_stage_attention_pilot', False)
@@ -187,7 +196,8 @@ def run_trial(trial, plan):
         initial_details.update(source_epoch=checkpoint_epoch, initial_checkpoint_sha256=file_sha256(weights))
     else:
         dense_initializer = state_digest(dict(model.named_parameters()))
-        if dense_initializer != plan['expected_seed_initialization']:
+        if generator['num_heads'] == config['generator']['num_heads'] and (
+                dense_initializer != plan['expected_seed_initialization']):
             raise ValueError('Fresh D4 initialization differs from the dense control')
         initial_details['dense_initializer_sha256'] = dense_initializer
     architecture = 'single_attention'
@@ -209,17 +219,25 @@ def run_trial(trial, plan):
         architecture, window_items, history_cache, history_prefill = routes(model, trial['id'])
         same_level = False
         torch.manual_seed(seed)
-    elif stage_pilot:
-        from rhpr.gr.yambda_dual_attention import (HALF_HEADS, STAGE_ROUTES, SWA_WINDOW_ITEMS,
+    elif stage_pilot or wide_stage_pilot:
+        from rhpr.gr.yambda_dual_attention import (STAGE_ROUTES, SWA_WINDOW_ITEMS, WIDE_WINDOW_ITEMS,
                                                   serialise_attention, stage_attention_mask)
 
-        stages, parallel = STAGE_ROUTES[trial['id']]
-        architecture = 'parallel' if parallel else 'serial'
-        window_items, same_level = SWA_WINDOW_ITEMS if 'swa' in stages else None, 'lia' in stages
-        serialise_attention(model, parallel=parallel)
-        torch.manual_seed(seed)
-        stage_mask = partial(stage_attention_mask, stages=stages)
-        initial_details.update(attention_stages=stages, heads_per_stage=HALF_HEADS)
+        if wide_stage_pilot:
+            parallel = False
+            window = WIDE_WINDOW_ITEMS
+        else:
+            stages, parallel = STAGE_ROUTES[trial['id']]
+            window = SWA_WINDOW_ITEMS
+        heads_per_stage = generator['num_heads'] // len(stages)
+        if len(stages) > 1:
+            architecture = 'parallel' if parallel else 'serial'
+            serialise_attention(model, stages=len(stages), parallel=parallel)
+            torch.manual_seed(seed)
+        window_items, same_level = window if 'swa' in stages else None, 'lia' in stages
+        stage_mask = partial(stage_attention_mask, stages=stages, window_items=window,
+                             heads_per_stage=heads_per_stage)
+        initial_details.update(attention_stages=stages, heads_per_stage=heads_per_stage)
     elif config.get('level_heads_pilot'):
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES
 
@@ -275,6 +293,8 @@ def run_trial(trial, plan):
     initialization_group = architecture if transition_pilot or config.get('dual_attention_pilot') else 'pretrained_d4_101'
     if stage_pilot:
         initialization_group = 'matched_two_stage_d4'
+    if wide_stage_pilot:
+        initialization_group = f'd4_{len(stages)}_stages_{heads_per_stage}_heads'
     result = dict(trial=trial['id'], seed=seed, **initial_details,
                   initialization_group=initialization_group,
                   architecture=architecture, parameters=sum(x.numel() for x in model.parameters()),
