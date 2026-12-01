@@ -170,12 +170,6 @@ def run_trial(trial, plan):
     index = SidIndex.from_full_sids(sids, width=256)
     generator = config['generator']
     wide_stage_pilot = config.get('w8_stage_pilot', False)
-    if wide_stage_pilot:
-        from rhpr.gr.yambda_dual_attention import W8_STAGE_ROUTES, WIDE_STAGE_HEADS
-
-        stages = W8_STAGE_ROUTES[trial['id']]
-        if len(stages) > 1:
-            generator = {**generator, 'num_heads': len(stages) * WIDE_STAGE_HEADS}
     model = build_full_decoder(sids, generator, seed, plan['source'])
     initial_details = {}
     transition_pilot = config.get('transition_conv_pilot', False)
@@ -196,9 +190,8 @@ def run_trial(trial, plan):
         initial_details.update(source_epoch=checkpoint_epoch, initial_checkpoint_sha256=file_sha256(weights))
     else:
         dense_initializer = state_digest(dict(model.named_parameters()))
-        if generator['num_heads'] == config['generator']['num_heads'] and (
-                dense_initializer != plan['expected_seed_initialization']):
-            raise ValueError('Fresh D4 initialization differs from the dense control')
+        if dense_initializer != plan['expected_seed_initialization']:
+            raise ValueError('Fresh D4 initialization differs from the pinned weights')
         initial_details['dense_initializer_sha256'] = dense_initializer
     architecture = 'single_attention'
     head_levels = None
@@ -220,11 +213,11 @@ def run_trial(trial, plan):
         same_level = False
         torch.manual_seed(seed)
     elif stage_pilot or wide_stage_pilot:
-        from rhpr.gr.yambda_dual_attention import (STAGE_ROUTES, SWA_WINDOW_ITEMS, WIDE_WINDOW_ITEMS,
+        from rhpr.gr.yambda_dual_attention import (STAGE_ROUTES, SWA_WINDOW_ITEMS, W8_STAGE_ROUTES, WIDE_WINDOW_ITEMS,
                                                   serialise_attention, stage_attention_mask)
 
         if wide_stage_pilot:
-            parallel = False
+            stages, parallel = W8_STAGE_ROUTES[trial['id']], False
             window = WIDE_WINDOW_ITEMS
         else:
             stages, parallel = STAGE_ROUTES[trial['id']]
@@ -233,7 +226,7 @@ def run_trial(trial, plan):
         if len(stages) > 1:
             architecture = 'parallel' if parallel else 'serial'
             serialise_attention(model, stages=len(stages), parallel=parallel)
-            torch.manual_seed(seed)
+        torch.manual_seed(seed)
         window_items, same_level = window if 'swa' in stages else None, 'lia' in stages
         stage_mask = partial(stage_attention_mask, stages=stages, window_items=window,
                              heads_per_stage=heads_per_stage)

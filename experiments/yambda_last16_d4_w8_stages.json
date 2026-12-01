@@ -23,7 +23,7 @@
       "cuda:1"
     ]
   },
-  "expected_initial_state_sha256": "4dcaf4ec587f08ce3ec69536526f4cda5c4ab01eedbc1e09bd7e2803c69ac9b3",
+  "expected_initial_state_sha256": "d8db6ea38ac16d42d407b0fd850d210fd538fa5818539fb31d1ed08c88f5fffe",
   "expected_raw_case_sha256": {
     "test": "5a3b2523507438444d1f493ce692328950cabe0d960df90cd34de622b9952157",
     "train": "010192af1bbde86993d642ab297a904e754cd1cac10bab0ca3ec8b1b51943a42",
@@ -41,7 +41,7 @@
     "encoder_layers": 4,
     "kind": "grid_encoder_decoder",
     "mlp_layers": null,
-    "num_heads": 6,
+    "num_heads": 12,
     "num_user_bins": 2000,
     "separator_token": false,
     "should_check_prefix": false
@@ -206,9 +206,6 @@
       "physical_batch_size": 16
     }
   ],
-  "window_initializers": {
-    "101": "4dcaf4ec587f08ce3ec69536526f4cda5c4ab01eedbc1e09bd7e2803c69ac9b3"
-  },
   "frozen_parent": {
     "kernel": "carasik/rhpr-yambda-last16-d4-window16-recent128",
     "git_sha": "e5ad9a1a80640584125b92883c3a6aba225fbbe0",

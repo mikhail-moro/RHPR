@@ -832,6 +832,8 @@ def run(config, output):
         execution_plan['resume_trials'] = resume_trials
     if 'finetune_parent' in config:
         execution_plan['finetune_checkpoint'] = str(finetune_checkpoint)
+    elif config.get('w8_stage_pilot'):
+        execution_plan['expected_seed_initialization'] = config['expected_initial_state_sha256']
     elif config.get('dual_attention_pilot'):
         execution_plan['expected_seed_initialization'] = baseline['initial_state_sha256']
     if tail_pilot:

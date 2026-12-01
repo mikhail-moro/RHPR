@@ -19,7 +19,7 @@ STAGE_ROUTES = {
 }
 SWA_WINDOW_ITEMS = 4
 WIDE_WINDOW_ITEMS = 8
-WIDE_STAGE_HEADS = 4
+W8_STAGE_TOTAL_HEADS = 12
 W8_STAGE_ROUTES = {
     # Trials alternate between the two GPUs. Keep the predicted workloads balanced.
     'w8_d4_101': ('swa',),
@@ -39,10 +39,12 @@ def validate_scratch_pilot(config, parent):
     from rhpr.gr.yambda_item_decoder import validate_pinned_pilot
 
     trials = LEVEL_HEAD_ROUTES if config.get('level_heads_pilot') else TRIALS
+    generator_overrides = None
     if config.get('two_stage_attention_pilot'):
         trials = STAGE_ROUTES
     if config.get('w8_stage_pilot'):
         trials = W8_STAGE_ROUTES
+        generator_overrides = {'num_heads': W8_STAGE_TOTAL_HEADS}
     if config.get('local_qformer_pilot'):
         from rhpr.gr.yambda_qformer import TRIALS as QFORMER_TRIALS
 
@@ -53,7 +55,7 @@ def validate_scratch_pilot(config, parent):
         trials = (*LEVEL_HEAD_ROUTES, *AGGREGATE_TRIALS)
     expected = [dict(id=name, predictor='d4_dual_attention', seed=101, decoder_window=None,
                      physical_batch_size=16) for name in trials]
-    return validate_pinned_pilot(config, parent, expected)
+    return validate_pinned_pilot(config, parent, expected, generator_overrides=generator_overrides)
 
 
 class StagedAttentionBlock(nn.Module):
