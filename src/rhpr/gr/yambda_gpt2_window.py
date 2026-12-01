@@ -1,4 +1,4 @@
-"""GPT-2 history prefill with a CUTLASS token window and dense SID readout."""
+"""GPT-2 history prefill with windowed attention and dense SID readout."""
 from functools import partial
 
 import numpy as np
@@ -11,6 +11,13 @@ from rhpr.gr.ml1m_window_tiger import SID_LEVELS
 DENSE_TRIAL = 'gpt2_dense_101'
 SID_TRIAL = 'gpt2_sid_w8_global_101'
 TRIALS = {DENSE_TRIAL: None, 'gpt2_w32_101': 32}
+MATCHED_ROUTES = {
+    DENSE_TRIAL: 'dense',
+    'gpt2_sid_w8_global_101': 'sid_global',
+    'gpt2_sid_w8_101': 'sid',
+    'gpt2_w32_101': 'token',
+}
+WINDOW_TOKENS = 8 * SID_LEVELS
 
 
 class CutlassHistory(torch.autograd.Function):
@@ -51,8 +58,9 @@ def reference_attention(query, key, value, window_size, dropout, scale):
     ).transpose(1, 2)
 
 
-def build_gpt2(sids, config, seed, source):
+def build_gpt2(sids, config, seed, source, *, matched_attention=False):
     from transformers import GPT2Config, GPT2Model
+    from transformers.pytorch_utils import Conv1D
 
     model = build_full_decoder(sids, config, seed, source)
     width = config['d_model']
@@ -63,13 +71,52 @@ def build_gpt2(sids, config, seed, source):
                       attn_pdrop=config['dropout'], attn_implementation='sdpa')
     torch.manual_seed(seed)
     transformer = GPT2Model(spec)
+    if matched_attention:
+        spec.n_head = config['num_heads']
+        head_dim = config['d_kv']
+        inner = spec.n_head * head_dim
+        for block in transformer.h:
+            attn = block.attn
+            attn.num_heads = spec.n_head
+            attn.head_dim = head_dim
+            attn.split_size = inner
+            attn.scaling = head_dim**-.5
+            attn.c_attn = Conv1D(3 * inner, width)
+            attn.c_proj = Conv1D(width, inner)
+            torch.nn.init.normal_(attn.c_attn.weight, std=spec.initializer_range)
+            torch.nn.init.normal_(attn.c_proj.weight, std=spec.initializer_range / (2 * spec.n_layer)**.5)
     # GRID owns the SID, USER and BOS embeddings and the four vocabulary heads.
     del transformer.wte
     model.decoder.decoder = transformer
     return model
 
 
-def history_cache(model, tape, observed, *, window_size, sid_window=False):
+def sdpa_history_mask(observed, mode):
+    observed = observed.bool()
+    positions = torch.arange(observed.shape[1], device=observed.device)
+    lag = positions[:, None] - positions
+    if mode == 'dense':
+        visible = lag >= 0
+    elif mode == 'token':
+        visible = (lag >= 0) & (lag < WINDOW_TOKENS)
+    elif mode in ('sid', 'sid_global'):
+        start = (~observed).sum(dim=1, keepdim=True)
+        sid_position = positions - start - 2
+        items = sid_position // SID_LEVELS
+        item_lag = items[:, :, None] - items[:, None, :]
+        special = (sid_position == -2) | (sid_position == -1)
+        # With local USER/BOS, preserve the token-window rule for those keys.
+        local = torch.where(special[:, None, :], lag < WINDOW_TOKENS, item_lag < 8)
+        if mode == 'sid_global':
+            local = local | special[:, None, :]
+        visible = (lag >= 0) & local
+    else:
+        raise ValueError(f'Unsupported GPT-2 history mask: {mode}')
+    # Give padded queries a diagonal key so every SDPA row is well defined.
+    return ((visible & observed[:, None, :]) | (~observed[:, :, None] & (lag == 0))).unsqueeze(1)
+
+
+def history_cache(model, tape, observed, *, window_size, sid_window=False, sdpa_mode=None):
     from transformers.cache_utils import DynamicCache
 
     stack = model.decoder.decoder
@@ -78,7 +125,9 @@ def history_cache(model, tape, observed, *, window_size, sid_window=False):
     states = stack.drop(tape + stack.wpe(positions))
     unpack = None
     mask = None
-    if sid_window:
+    if sdpa_mode is not None:
+        mask = sdpa_history_mask(observed, sdpa_mode)
+    elif sid_window:
         from rhpr.gr.yambda_prefill_finetune import prefill_mask
 
         mask = prefill_mask(observed, len(positions), window_items=window_size // SID_LEVELS,
@@ -121,8 +170,9 @@ def grouped_readout(model, inputs, mask, cache, history_positions, query_positio
     return stack.ln_f(states).reshape(inputs.shape[0], -1, SID_LEVELS, inputs.shape[-1])
 
 
-def history_prefill(model, tape, observed, *, window_size, sid_window=False):
-    cache = history_cache(model, tape[:, :-1], observed[:, :-1], window_size=window_size, sid_window=sid_window)
+def history_prefill(model, tape, observed, *, window_size, sid_window=False, sdpa_mode=None):
+    cache = history_cache(model, tape[:, :-1], observed[:, :-1], window_size=window_size,
+                          sid_window=sid_window, sdpa_mode=sdpa_mode)
     return model.decoder(sequence_embedding=tape[:, -1:], attention_mask=observed, encoder_output=None,
                          encoder_attention_mask=None, use_cache=True, past_key_values=cache)
 
@@ -141,7 +191,7 @@ def verify_cuda_kernel(window_size):
         torch.testing.assert_close(received, reference, atol=.003, rtol=.03)
 
 
-def benchmark(model, cases, sids, window_size, loss_fn, *, sid_window=False):
+def benchmark(model, cases, sids, window_size, loss_fn, *, sid_window=False, sdpa_mode=None):
     from rhpr.gr.experiment import _autocast, _model_batch
     from rhpr.gr.yambda_flex_pilot import measure
 
@@ -151,7 +201,8 @@ def benchmark(model, cases, sids, window_size, loss_fn, *, sid_window=False):
     train_rows = rng.choice(len(train[1]), 16, replace=False)
     val = _model_batch(*(part[val_rows] for part in validation), sids, 'cuda:0')
     batch = _model_batch(*(part[train_rows] for part in train), sids, 'cuda:0')
-    prefill = partial(history_cache, model, window_size=window_size, sid_window=sid_window)
+    history_options = dict(window_size=window_size, sid_window=sid_window, sdpa_mode=sdpa_mode)
+    prefill = partial(history_cache, model, **history_options)
 
     def backward():
         model.zero_grad(set_to_none=True)
@@ -161,14 +212,14 @@ def benchmark(model, cases, sids, window_size, loss_fn, *, sid_window=False):
         return loss
 
     with torch.random.fork_rng(devices=[0]):
-        if not sid_window:
+        cutlass = not sid_window and sdpa_mode is None
+        if cutlass:
             verify_cuda_kernel(window_size)
         model.eval()
         with torch.inference_mode():
             _, scores = generate_next(model, val['attention_mask_encoder'][:2], val['input_ids'][:2],
                                       val['user_id'][:2],
-                                      history_prefill=partial(history_prefill, window_size=window_size,
-                                                              sid_window=sid_window))
+                                      history_prefill=partial(history_prefill, **history_options))
             if not torch.isfinite(scores).all():
                 raise FloatingPointError('Nonfinite GPT-2 pilot beam scores in FP32')
         with torch.inference_mode(), _autocast('fp16', 'cuda:0'):
@@ -182,7 +233,7 @@ def benchmark(model, cases, sids, window_size, loss_fn, *, sid_window=False):
         model.zero_grad(set_to_none=True)
     report = dict(prefill_fp16_ms=prefill_ms, train_microbatch_forward_backward_fp16_ms=train_ms,
                   batch_rows=16, prefill_positions=tape.shape[1]-1, window_tokens=window_size,
-                  cuda_kernel='masked_sdpa' if sid_window else 'aten._efficient_attention (CUTLASS)')
-    if not sid_window:
+                  cuda_kernel='aten._efficient_attention (CUTLASS)' if cutlass else 'masked_sdpa')
+    if cutlass:
         report['parity_forward_backward_fp16'] = True
     return report

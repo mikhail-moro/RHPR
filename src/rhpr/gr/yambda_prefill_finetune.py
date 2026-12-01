@@ -173,11 +173,12 @@ def run_trial(trial, plan):
     generator = config['generator']
     wide_stage_pilot = config.get('w8_stage_pilot', False)
     gpt2_pilot = config.get('gpt2_window_pilot', False)
+    gpt2_matched = config.get('gpt2_matched_window_pilot', False)
     build = build_full_decoder
     if gpt2_pilot:
         from rhpr.gr import yambda_gpt2_window as gpt2
 
-        build = gpt2.build_gpt2
+        build = partial(gpt2.build_gpt2, matched_attention=gpt2_matched)
     model = build(sids, generator, seed, plan['source'])
     initial_details = {}
     transition_pilot = config.get('transition_conv_pilot', False)
@@ -209,17 +210,28 @@ def run_trial(trial, plan):
     if gpt2_pilot:
         architecture = 'gpt2'
         window_items, same_level = None, False
-        sid_window = trial['id'] == gpt2.SID_TRIAL
-        window_tokens = 32 if sid_window else gpt2.TRIALS[trial['id']]
-        history_cache = partial(gpt2.history_cache, window_size=window_tokens, sid_window=sid_window)
-        history_prefill = partial(gpt2.history_prefill, window_size=window_tokens, sid_window=sid_window)
+        sid_window = not gpt2_matched and trial['id'] == gpt2.SID_TRIAL
+        sdpa_mode = gpt2.MATCHED_ROUTES[trial['id']] if gpt2_matched else None
+        if gpt2_matched:
+            window_tokens = None if sdpa_mode == 'dense' else gpt2.WINDOW_TOKENS
+        else:
+            window_tokens = gpt2.WINDOW_TOKENS if sid_window else gpt2.TRIALS[trial['id']]
+        history_options = dict(window_size=window_tokens, sid_window=sid_window, sdpa_mode=sdpa_mode)
+        history_cache = partial(gpt2.history_cache, **history_options)
+        history_prefill = partial(gpt2.history_prefill, **history_options)
         readout = gpt2.grouped_readout
         split_heads = False
-        initial_details.update(window_tokens=window_tokens, attention_heads=model.decoder.decoder.config.n_head,
+        attention = model.decoder.decoder.h[0].attn
+        initial_details.update(window_tokens=window_tokens, attention_heads=attention.num_heads,
+                               attention_head_dim=attention.head_dim,
                                position_encoding='learned_absolute')
-        if sid_window:
+        if gpt2_matched:
+            initial_details.update(history_mask=sdpa_mode, global_user_bos=sdpa_mode == 'sid_global')
+        if sid_window or sdpa_mode in ('sid', 'sid_global'):
             window_items = 8
-            initial_details.update(sid_aligned_window=True, global_user_bos=True)
+            initial_details.update(sid_aligned_window=True)
+        if sid_window:
+            initial_details.update(global_user_bos=True)
     elif qformer_pilot:
         from rhpr.gr.yambda_qformer import TRIALS as LOCAL_TRIALS, configure, item_training_loss
 
@@ -302,7 +314,8 @@ def run_trial(trial, plan):
     if gpt2_pilot:
         from rhpr.gr.experiment import _event
 
-        timings = gpt2.benchmark(model, cases, sids, window_tokens, loss_fn, sid_window=sid_window)
+        timings = gpt2.benchmark(model, cases, sids, window_tokens, loss_fn,
+                                 sid_window=sid_window, sdpa_mode=sdpa_mode)
         if sid_window:
             simple_cache = partial(gpt2.history_cache, window_size=window_tokens)
             simple_loss = partial(training_loss, **route, history_cache=simple_cache, readout=readout)

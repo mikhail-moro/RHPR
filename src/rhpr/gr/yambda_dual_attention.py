@@ -59,11 +59,13 @@ def validate_scratch_pilot(config, parent):
             trials = W8_PARALLEL_ROUTES
         generator_overrides = {'num_heads': W8_STAGE_TOTAL_HEADS}
     if config.get('gpt2_window_pilot'):
-        from rhpr.gr.yambda_gpt2_window import SID_TRIAL, TRIALS as GPT2_TRIALS
+        from rhpr.gr.yambda_gpt2_window import MATCHED_ROUTES, SID_TRIAL, TRIALS as GPT2_TRIALS
 
         trials = GPT2_TRIALS
         training_overrides = {'compile_training': None}
-        if config.get('gpt2_sid_window_pilot'):
+        if config.get('gpt2_matched_window_pilot'):
+            trials = MATCHED_ROUTES
+        elif config.get('gpt2_sid_window_pilot'):
             trials = (SID_TRIAL,)
             execution_overrides = {'kaggle_gpu': 'T4', 'worker_devices': ['cuda:0']}
     if config.get('local_qformer_pilot'):
