@@ -27,7 +27,7 @@ def grouped_gated_readout(model, inputs, mask, cache, history_positions, query_p
     if concat:
         from rhpr.gr.yambda_concat_attention import concat_layout
 
-        plan = concat_layout(mask, len(history_positions))
+        plan = concat_layout(mask, len(history_positions), level_aligned=level_aligned)
     elif level_aligned:
         # The first target sees the complete observed prefix before its boundary.
         starts = mask[:, 0, 0, :len(history_positions)].int().argmax(dim=-1)
@@ -46,7 +46,7 @@ def generation_step(model, inputs, observed, cache, level, *, level_aligned, hea
     if concat:
         from rhpr.gr.yambda_concat_attention import concat_layout
 
-        plan = concat_layout(mask, len(keys) - 1, generation_level=level)
+        plan = concat_layout(mask, len(keys) - 1, generation_level=level, level_aligned=level_aligned)
     elif level_aligned:
         starts = (~observed.bool()).sum(dim=-1)
         mask = lia_readout_mask(mask, keys, levels, keys[-1:] - levels, starts, heads_per_stage)

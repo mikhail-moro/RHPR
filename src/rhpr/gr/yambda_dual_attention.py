@@ -48,6 +48,7 @@ W8_MERGE_ROUTES = {
     'gated_w8_lia_history_only_d4_101': 'sum',
     'gated_w8_lia_concat_d4_101': 'concat',
 }
+W8_CONCAT_FULL_TRIAL = 'gated_w8_lia_concat_full_d4_101'
 
 
 def validate_scratch_pilot(config, parent):
@@ -65,6 +66,9 @@ def validate_scratch_pilot(config, parent):
             trials = W8_RESUME_TRIALS
         if config.get('w8_gated_pilot'):
             trials = W8_MERGE_ROUTES if config.get('w8_merge_pilot') else W8_GATED_ROUTES
+            if config.get('w8_concat_full_pilot'):
+                trials = (W8_CONCAT_FULL_TRIAL,)
+                execution_overrides = {'kaggle_gpu': 'T4', 'worker_devices': ['cuda:0']}
         elif config.get('w8_parallel_pilot'):
             trials = W8_PARALLEL_ROUTES
         generator_overrides = {'num_heads': W8_STAGE_TOTAL_HEADS}

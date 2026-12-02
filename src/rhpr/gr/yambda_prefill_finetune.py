@@ -289,8 +289,13 @@ def run_trial(trial, plan):
                              if '.history_gate.' not in name and '.readout_gate.' not in name}
             if state_digest(without_gates) != config['expected_sum_initial_state_sha256']:
                 raise ValueError('Gated W8/LIA base initialization differs from the fixed-sum control')
-            merge = W8_MERGE_ROUTES[trial['id']] if additional_merge else 'gated'
-            aligned = merge == 'concat' if additional_merge else W8_GATED_ROUTES[trial['id']]
+            if config.get('w8_concat_full_pilot'):
+                merge, aligned = 'concat', False
+            elif additional_merge:
+                merge = W8_MERGE_ROUTES[trial['id']]
+                aligned = merge == 'concat'
+            else:
+                merge, aligned = 'gated', W8_GATED_ROUTES[trial['id']]
             options = dict(level_aligned=aligned, heads_per_stage=heads_per_stage, concat=merge == 'concat')
             readout = partial(grouped_gated_readout, **options)
             generation_readout = partial(generation_step, **options)
