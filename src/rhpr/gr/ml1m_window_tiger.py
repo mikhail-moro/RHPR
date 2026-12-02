@@ -778,6 +778,10 @@ def run(config, output):
             if config.get('gpt2_sid_window_pilot'):
                 saved = locate_parent(config['gpt2_window_parent'])
                 baseline = json.loads((saved / 'trials/gpt2_w32_101/trial-result.json').read_text())
+            if config.get('w8_gated_pilot'):
+                saved = locate_parent(config['w8_sum_parent'])
+                baseline = json.loads((saved / 'trials/parallel_w8_lia_d4_101/trial-result.json').read_text())
+                baseline['reused_from'] = config['w8_sum_parent']['kernel']
         elif 'continuation_parent' in config:
             ablation_parent = locate_parent(config['continuation_parent'])
             if config.get('frozen_encoder_pilot'):
@@ -863,6 +867,8 @@ def run(config, output):
             control = 'sa_d4_101'
             if config.get('w8_parallel_pilot'):
                 control = 'parallel_w8_w8_d4_101'
+            if config.get('w8_gated_pilot'):
+                control = baseline['trial']
             if 'w8_resume_source' in config:
                 control = 'sa3_wide_d4_101'
         if config.get('gpt2_window_pilot'):

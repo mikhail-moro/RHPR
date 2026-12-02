@@ -63,7 +63,7 @@ def full_decoder_loss(model, batch, mask_builder=None):
 
 
 def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, history_prefill=None,
-                  item_history_cache=None):
+                  item_history_cache=None, generation_readout=None):
     import torch
 
     tape, mask = embed_prefix(model, input_ids, attention_mask, user_id)
@@ -91,10 +91,14 @@ def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, 
     for level in range(1, SID_LEVELS):
         last_code = ids[:, :, -1].reshape(-1, 1) + (level - 1) * model.num_embeddings_per_hierarchy
         mask = torch.cat((mask, torch.ones_like(mask[:, :1])), dim=1)
-        route = mask if mask_builder is None else mask_builder(mask, 1)
-        hidden, cache = model.decoder(sequence_embedding=embedding(last_code), attention_mask=route,
-                                      encoder_output=None, encoder_attention_mask=None,
-                                      use_cache=True, past_key_values=cache)
+        inputs = embedding(last_code)
+        if generation_readout is None:
+            route = mask if mask_builder is None else mask_builder(mask, 1)
+            hidden, cache = model.decoder(sequence_embedding=inputs, attention_mask=route,
+                                          encoder_output=None, encoder_attention_mask=None,
+                                          use_cache=True, past_key_values=cache)
+        else:
+            hidden, cache = generation_readout(model, inputs, mask, cache, level)
         ids, scores, cache = model._beam_search_one_step(
             model.decoder.decoder_mlp[level](hidden[:, -1]), ids, scores, cache, level, batch_size)
     return ids, scores

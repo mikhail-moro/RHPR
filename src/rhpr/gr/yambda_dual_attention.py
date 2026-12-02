@@ -40,6 +40,10 @@ W8_PARALLEL_ROUTES = {
     'parallel_w8_w8_w8_d4_101': ('swa', 'swa', 'swa'),
     'parallel_w8_w8_d4_101': ('swa', 'swa'),
 }
+W8_GATED_ROUTES = {
+    'gated_w8_lia_full_d4_101': False,
+    'gated_w8_lia_aligned_d4_101': True,
+}
 
 
 def validate_scratch_pilot(config, parent):
@@ -55,7 +59,9 @@ def validate_scratch_pilot(config, parent):
         trials = W8_STAGE_ROUTES
         if 'w8_resume_source' in config:
             trials = W8_RESUME_TRIALS
-        if config.get('w8_parallel_pilot'):
+        if config.get('w8_gated_pilot'):
+            trials = W8_GATED_ROUTES
+        elif config.get('w8_parallel_pilot'):
             trials = W8_PARALLEL_ROUTES
         generator_overrides = {'num_heads': W8_STAGE_TOTAL_HEADS}
     if config.get('gpt2_window_pilot'):
@@ -82,16 +88,43 @@ def validate_scratch_pilot(config, parent):
                                  training_overrides=training_overrides, execution_overrides=execution_overrides)
 
 
+class BranchGate(nn.Module):
+    def __init__(self, width, *, sid_levels=None):
+        super().__init__()
+        self.logit = nn.Linear(width, 1)
+        nn.init.zeros_(self.logit.weight)
+        nn.init.zeros_(self.logit.bias)
+        self.level_bias = None if sid_levels is None else nn.Parameter(torch.zeros(sid_levels))
+
+    def forward(self, states, levels=None):
+        logits = self.logit(states).float()
+        if self.level_bias is not None:
+            logits = logits + self.level_bias[levels, None]
+        # Weight of the LIA branch, scaled so zero logits reproduce a plain sum.
+        return torch.sigmoid(logits) * 2
+
+
 class StagedAttentionBlock(nn.Module):
-    def __init__(self, attentions, feed_forward, *, parallel=False):
+    def __init__(self, attentions, feed_forward, *, parallel=False, gate_history=False, gate_readout=False):
         super().__init__()
         self.layer = nn.ModuleList((*attentions, feed_forward))
         self.parallel = parallel
         self.heads_per_stage = attentions[0].SelfAttention.n_heads
+        self.history_gate = self.readout_gate = None
+        if gate_history or gate_readout:
+            from rhpr.gr.ml1m_window_tiger import SID_LEVELS
+
+            if not parallel or len(attentions) != 2:
+                raise ValueError('Gating requires parallel W8 and LIA attention')
+            width = attentions[0].SelfAttention.q.in_features
+            if gate_history:
+                self.history_gate = BranchGate(width)
+            if gate_readout:
+                self.readout_gate = BranchGate(width, sid_levels=SID_LEVELS)
 
     def forward(self, hidden_states, attention_mask=None, position_bias=None,
                 encoder_hidden_states=None, encoder_attention_mask=None,
-                encoder_decoder_position_bias=None, past_key_values=None, **kwargs):
+                encoder_decoder_position_bias=None, past_key_values=None, readout_levels=None, **kwargs):
         if encoder_hidden_states is not None:
             raise ValueError('Serial attention is decoder-only')
         if position_bias is None:
@@ -112,8 +145,11 @@ class StagedAttentionBlock(nn.Module):
             bias = position_bias[:, heads]
             if self.parallel:
                 # All branches read the same input. Add the residual only once.
+                normalized = attention.layer_norm(hidden_states)
+                if stage == 0:
+                    gate_states = normalized
                 output, _, _ = attention.SelfAttention(
-                    attention.layer_norm(hidden_states), mask=routed, position_bias=bias,
+                    normalized, mask=routed, position_bias=bias,
                     past_key_values=past_key_values, **kwargs)
                 deltas.append(attention.dropout(output))
             else:
@@ -121,6 +157,10 @@ class StagedAttentionBlock(nn.Module):
                                                  position_bias=bias, past_key_values=past_key_values, **kwargs)
                 hidden_states = clamp_fp16(hidden_states)
         if self.parallel:
+            fusion = self.history_gate if readout_levels is None else self.readout_gate
+            if fusion is not None:
+                gate = fusion(gate_states, readout_levels).to(deltas[0].dtype)
+                deltas = [(2 - gate) * deltas[0], gate * deltas[1]]
             hidden_states = clamp_fp16(hidden_states + sum(deltas[1:], deltas[0]))
         return clamp_fp16(self.layer[-1](hidden_states)), position_bias, None
 
@@ -173,7 +213,7 @@ def split_attention(config, original, stage, layer_idx):
     return split
 
 
-def serialise_attention(model, *, stages=2, parallel=False):
+def serialise_attention(model, *, stages=2, parallel=False, gated=False):
     stack = model.decoder.decoder
     if len(stack.block) != 4 or stages not in (2, 3) or stack.config.num_heads % stages:
         raise ValueError('Expected D4 with two or three equal-width attention stages')
@@ -182,6 +222,10 @@ def serialise_attention(model, *, stages=2, parallel=False):
     for index, block in enumerate(stack.block):
         attentions = [split_attention(config, block.layer[0], stage, index * stages + stage)
                       for stage in range(stages)]
-        stack.block[index] = StagedAttentionBlock(attentions, block.layer[-1], parallel=parallel)
+        # Last-block history K/V are projected before fusion. The merged history
+        # output is discarded, so a gate there would have no training signal.
+        stack.block[index] = StagedAttentionBlock(attentions, block.layer[-1], parallel=parallel,
+                                                  gate_history=gated and index < len(stack.block) - 1,
+                                                  gate_readout=gated)
     # The native T5 decoder allocates DynamicCache from config.num_layers.
     stack.config.num_layers = stages * len(stack.block)
