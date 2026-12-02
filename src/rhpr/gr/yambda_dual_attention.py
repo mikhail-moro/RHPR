@@ -44,6 +44,10 @@ W8_GATED_ROUTES = {
     'gated_w8_lia_full_d4_101': False,
     'gated_w8_lia_aligned_d4_101': True,
 }
+W8_MERGE_ROUTES = {
+    'gated_w8_lia_history_only_d4_101': 'sum',
+    'gated_w8_lia_concat_d4_101': 'concat',
+}
 
 
 def validate_scratch_pilot(config, parent):
@@ -60,7 +64,7 @@ def validate_scratch_pilot(config, parent):
         if 'w8_resume_source' in config:
             trials = W8_RESUME_TRIALS
         if config.get('w8_gated_pilot'):
-            trials = W8_GATED_ROUTES
+            trials = W8_MERGE_ROUTES if config.get('w8_merge_pilot') else W8_GATED_ROUTES
         elif config.get('w8_parallel_pilot'):
             trials = W8_PARALLEL_ROUTES
         generator_overrides = {'num_heads': W8_STAGE_TOTAL_HEADS}
@@ -124,9 +128,16 @@ class StagedAttentionBlock(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, position_bias=None,
                 encoder_hidden_states=None, encoder_attention_mask=None,
-                encoder_decoder_position_bias=None, past_key_values=None, readout_levels=None, **kwargs):
+                encoder_decoder_position_bias=None, past_key_values=None, readout_levels=None,
+                concat_plan=None, **kwargs):
         if encoder_hidden_states is not None:
             raise ValueError('Serial attention is decoder-only')
+        if concat_plan is not None:
+            from rhpr.gr.yambda_concat_attention import concat_delta
+
+            delta = concat_delta((self.layer[0], self.layer[1]), hidden_states, attention_mask, position_bias,
+                                 past_key_values, concat_plan)
+            return clamp_fp16(self.layer[-1](clamp_fp16(hidden_states + delta))), position_bias, None
         if position_bias is None:
             length = hidden_states.shape[1]
             past = past_key_values.get_seq_length() if past_key_values is not None else 0
@@ -213,7 +224,7 @@ def split_attention(config, original, stage, layer_idx):
     return split
 
 
-def serialise_attention(model, *, stages=2, parallel=False, gated=False):
+def serialise_attention(model, *, stages=2, parallel=False, gated=False, gate_readout=True):
     stack = model.decoder.decoder
     if len(stack.block) != 4 or stages not in (2, 3) or stack.config.num_heads % stages:
         raise ValueError('Expected D4 with two or three equal-width attention stages')
@@ -226,6 +237,6 @@ def serialise_attention(model, *, stages=2, parallel=False, gated=False):
         # output is discarded, so a gate there would have no training signal.
         stack.block[index] = StagedAttentionBlock(attentions, block.layer[-1], parallel=parallel,
                                                   gate_history=gated and index < len(stack.block) - 1,
-                                                  gate_readout=gated)
+                                                  gate_readout=gated and gate_readout)
     # The native T5 decoder allocates DynamicCache from config.num_layers.
     stack.config.num_layers = stages * len(stack.block)

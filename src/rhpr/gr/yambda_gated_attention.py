@@ -21,25 +21,37 @@ def lia_readout_mask(mask, key_positions, levels, boundary, starts, heads_per_st
 
 
 def grouped_gated_readout(model, inputs, mask, cache, history_positions, query_positions, *,
-                          level_aligned, heads_per_stage):
+                          level_aligned, heads_per_stage, concat=False):
     levels = torch.arange(len(query_positions), device=inputs.device) % SID_LEVELS
-    if level_aligned:
+    plan = None
+    if concat:
+        from rhpr.gr.yambda_concat_attention import concat_layout
+
+        plan = concat_layout(mask, len(history_positions))
+    elif level_aligned:
         # The first target sees the complete observed prefix before its boundary.
         starts = mask[:, 0, 0, :len(history_positions)].int().argmax(dim=-1)
         keys = torch.cat((history_positions, query_positions))
         mask = lia_readout_mask(mask, keys, levels, query_positions - levels, starts, heads_per_stage)
-    states = cached_readout_states(model, inputs, mask, cache, history_positions, query_positions, levels=levels)
+    states = cached_readout_states(model, inputs, mask, cache, history_positions, query_positions,
+                                   levels=levels, concat_plan=plan)
     return states.reshape(inputs.shape[0], -1, SID_LEVELS, inputs.shape[-1])
 
 
-def generation_step(model, inputs, observed, cache, level, *, level_aligned, heads_per_stage):
+def generation_step(model, inputs, observed, cache, level, *, level_aligned, heads_per_stage, concat=False):
     keys = torch.arange(observed.shape[-1], device=inputs.device)
     levels = keys.new_full((1,), level)
     mask = observed[:, None, None, :].bool()
-    if level_aligned:
+    plan = None
+    if concat:
+        from rhpr.gr.yambda_concat_attention import concat_layout
+
+        plan = concat_layout(mask, len(keys) - 1, generation_level=level)
+    elif level_aligned:
         starts = (~observed.bool()).sum(dim=-1)
         mask = lia_readout_mask(mask, keys, levels, keys[-1:] - levels, starts, heads_per_stage)
-    states = cached_readout_states(model, inputs, mask, cache, keys[:-1], keys[-1:], levels=levels)
+    states = cached_readout_states(model, inputs, mask, cache, keys[:-1], keys[-1:],
+                                   levels=levels, concat_plan=plan)
     return states, cache
 
 

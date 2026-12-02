@@ -103,7 +103,8 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     return decode(model, tape[:, -target_queries:], mask, cache, positions, query_positions)
 
 
-def cached_readout_states(model, inputs, mask, cache, history_positions, query_positions, *, levels=None):
+def cached_readout_states(model, inputs, mask, cache, history_positions, query_positions, *, levels=None,
+                         concat_plan=None):
     stack = model.decoder.decoder
     attention = stack.block[0].layer[0].SelfAttention
     key_positions = torch.cat((history_positions, query_positions))
@@ -114,6 +115,8 @@ def cached_readout_states(model, inputs, mask, cache, history_positions, query_p
     bias = attention.relative_attention_bias(buckets).permute(2, 0, 1)[None]
     current = stack.dropout(inputs)
     options = {} if levels is None else {'readout_levels': levels}
+    if concat_plan is not None:
+        options['concat_plan'] = concat_plan
     for block in stack.block:
         current, _, _ = block(current, attention_mask=mask, position_bias=bias, past_key_values=cache, **options)
     return stack.dropout(stack.final_layer_norm(current))
@@ -253,11 +256,12 @@ def run_trial(trial, plan):
         same_level = False
         torch.manual_seed(seed)
     elif stage_pilot or wide_stage_pilot:
-        from rhpr.gr.yambda_dual_attention import (STAGE_ROUTES, SWA_WINDOW_ITEMS, W8_GATED_ROUTES,
+        from rhpr.gr.yambda_dual_attention import (STAGE_ROUTES, SWA_WINDOW_ITEMS, W8_GATED_ROUTES, W8_MERGE_ROUTES,
                                                   W8_PARALLEL_ROUTES, W8_STAGE_ROUTES, WIDE_WINDOW_ITEMS,
                                                   serialise_attention, stage_attention_mask)
 
         gated = config.get('w8_gated_pilot', False)
+        additional_merge = config.get('w8_merge_pilot', False)
         if wide_stage_pilot:
             parallel = config.get('w8_parallel_pilot', False)
             if gated:
@@ -271,7 +275,8 @@ def run_trial(trial, plan):
         heads_per_stage = generator['num_heads'] // len(stages)
         if len(stages) > 1:
             architecture = 'parallel' if parallel else 'serial'
-            serialise_attention(model, stages=len(stages), parallel=parallel, gated=gated)
+            serialise_attention(model, stages=len(stages), parallel=parallel, gated=gated,
+                                gate_readout=not additional_merge)
         torch.manual_seed(seed)
         window_items, same_level = window if 'swa' in stages else None, 'lia' in stages
         stage_mask = partial(stage_attention_mask, stages=stages, window_items=window,
@@ -284,11 +289,13 @@ def run_trial(trial, plan):
                              if '.history_gate.' not in name and '.readout_gate.' not in name}
             if state_digest(without_gates) != config['expected_sum_initial_state_sha256']:
                 raise ValueError('Gated W8/LIA base initialization differs from the fixed-sum control')
-            aligned = W8_GATED_ROUTES[trial['id']]
-            readout = partial(grouped_gated_readout, level_aligned=aligned, heads_per_stage=heads_per_stage)
-            generation_readout = partial(generation_step, level_aligned=aligned, heads_per_stage=heads_per_stage)
+            merge = W8_MERGE_ROUTES[trial['id']] if additional_merge else 'gated'
+            aligned = merge == 'concat' if additional_merge else W8_GATED_ROUTES[trial['id']]
+            options = dict(level_aligned=aligned, heads_per_stage=heads_per_stage, concat=merge == 'concat')
+            readout = partial(grouped_gated_readout, **options)
+            generation_readout = partial(generation_step, **options)
             history_prefill = partial(history_prefill, history_mask=stage_mask, readout=generation_readout)
-            initial_details.update(residual_merge='gated', lia_readout_level_aligned=aligned)
+            initial_details.update(residual_merge='gated', readout_merge=merge, lia_readout_level_aligned=aligned)
     elif config.get('level_heads_pilot'):
         from rhpr.gr.yambda_dual_attention import LEVEL_HEAD_ROUTES
 
@@ -356,7 +363,7 @@ def run_trial(trial, plan):
         raise ValueError('The experiment did not finish the matched epoch budget')
     curves = json.loads((output / 'training-curves.json').read_text())
     test = evaluate(model, cases['test'], index, config, output, 'test-best-predictions')
-    if config.get('w8_gated_pilot'):
+    if config.get('w8_gated_pilot') and not config.get('w8_merge_pilot'):
         from rhpr.gr.yambda_gated_attention import probe_readout_gates
 
         initial_details['readout_gate_probe'] = probe_readout_gates(model, cases['validation'], sids)
