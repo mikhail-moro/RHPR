@@ -116,6 +116,11 @@ def run_experiment(
             raise ValueError('ML1M Last-8 requires an output directory')
         from rhpr.gr.ml1m_last8 import run
         return run(config, output_dir)
+    if kind == 'gr_yambda_blocked_prefill':
+        if output_dir is None:
+            raise ValueError('Blocked prefill pilot requires an output directory')
+        from rhpr.gr.yambda_blocked_prefill import run
+        return run(config, output_dir)
     if kind == 'gr_yambda_d4_flex_pilot':
         if output_dir is None:
             raise ValueError('Yambda FlexAttention pilot requires an output directory')
