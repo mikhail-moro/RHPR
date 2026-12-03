@@ -74,7 +74,8 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     """Share sparse history; each target has its own four dense causal queries."""
     tape, observed = target_tape(model, batch)
     _, length, _ = tape.shape
-    target_queries = batch['future_ids'].shape[1] * SID_LEVELS
+    sid_levels = model.num_hierarchies
+    target_queries = batch['future_ids'].shape[1] * sid_levels
     # Build historical K/V once, with no dense boundary in the shared branch.
     # Every target would see a different boundary in autoregressive inference.
     if history_cache is None:
@@ -91,8 +92,8 @@ def target_states(model, batch, *, window_items, same_level, split_heads=False, 
     positions = torch.arange(length, device=tape.device)
     query_positions = positions[-target_queries:]
     within = torch.arange(target_queries, device=tape.device)
-    groups = within // SID_LEVELS
-    boundary = query_positions - within % SID_LEVELS
+    groups = within // sid_levels
+    boundary = query_positions - within % sid_levels
     cached = (positions < boundary[:, None]) & observed.bool()[:, None, :]
     # Dense queries see their own generated prefix and a READ-ONLY historical
     # prefix. A previous target's dense states never become this target's history.
@@ -124,7 +125,7 @@ def cached_readout_states(model, inputs, mask, cache, history_positions, query_p
 
 def grouped_readout(model, inputs, mask, cache, history_positions, query_positions):
     current = cached_readout_states(model, inputs, mask, cache, history_positions, query_positions)
-    return current.reshape(inputs.shape[0], -1, SID_LEVELS, inputs.shape[-1])
+    return current.reshape(inputs.shape[0], -1, model.num_hierarchies, inputs.shape[-1])
 
 
 def sid_loss(model, states, targets):

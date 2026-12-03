@@ -48,9 +48,11 @@ class HistoryPlan:
         self.visible = history_visibility(query_pos, key_pos, start, self.length, sid_width, window, mode)
         self.buckets = position_buckets(attention, key_pos - query_pos)
 
-    def bind(self, backend):
+    def bind(self, backend, dropout=0.0, dtype=None):
         length, batch = self.length, self.batch
         bias = self.attention.relative_attention_bias(self.buckets).permute(0, 3, 1, 2)
+        if dtype is not None:
+            bias = bias.to(dtype)
         bias = bias.masked_fill(~self.visible.unsqueeze(2), float('-inf')).contiguous()
         # CUTLASS requires aligned strides for tensor biases with arbitrary lengths.
         key_width = bias.shape[-1]
@@ -58,7 +60,7 @@ class HistoryPlan:
             bias = F.pad(bias, (0, -key_width % 8))[..., :key_width]
 
         if self.block_width is None:
-            return partial(attend, bias=bias[:, 0], backend=backend)
+            return partial(attend, bias=bias[:, 0], backend=backend, dropout=dropout)
 
         _, blocks, heads, rows, columns = bias.shape
         bias = bias.reshape(batch * blocks, heads, rows, columns)
@@ -74,7 +76,8 @@ class HistoryPlan:
                 selected = tensor.transpose(1, 2).index_select(1, key_indices)
                 return selected.reshape(batch * blocks, columns, heads, width).transpose(1, 2)
 
-            result = attend(query, gather(key), gather(value), scale=scale, bias=bias, backend=backend)
+            result = attend(query, gather(key), gather(value), scale=scale, bias=bias,
+                            backend=backend, dropout=dropout)
             return result.reshape(batch, blocks, heads, rows, width).transpose(1, 2).reshape(
                 batch, heads, blocks * rows, width
             )[:, :, :length]
@@ -82,26 +85,28 @@ class HistoryPlan:
         return apply
 
 
-def attend(query, key, value, *, scale, bias, backend):
+def attend(query, key, value, *, scale, bias, backend, dropout=0.0):
+    bias = bias.to(query.dtype)
     if backend == 'eager':
         scores = torch.matmul(query, key.transpose(-2, -1))
         if scale != 1.0:
             scores = scores * scale
         scores = scores + bias
-        return torch.matmul(scores.softmax(dim=-1, dtype=torch.float32 if scores.dtype == torch.float16
-                                           else scores.dtype).to(value.dtype), value)
+        weights = scores.softmax(dim=-1, dtype=torch.float32 if scores.dtype == torch.float16
+                                 else scores.dtype).to(value.dtype)
+        return torch.matmul(F.dropout(weights, p=dropout) if dropout else weights, value)
     if backend == 'xformers':
         from xformers.ops import MemoryEfficientAttentionCutlassOp, memory_efficient_attention
 
         return memory_efficient_attention(query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2),
-                                          attn_bias=bias, scale=scale,
+                                          attn_bias=bias, scale=scale, p=dropout,
                                           op=MemoryEfficientAttentionCutlassOp).transpose(1, 2)
     if backend == 'efficient':
         from torch.nn.attention import SDPBackend, sdpa_kernel
 
         with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
-            return F.scaled_dot_product_attention(query, key, value, attn_mask=bias, scale=scale)
-    return F.scaled_dot_product_attention(query, key, value, attn_mask=bias, scale=scale)
+            return F.scaled_dot_product_attention(query, key, value, attn_mask=bias, scale=scale, dropout_p=dropout)
+    return F.scaled_dot_product_attention(query, key, value, attn_mask=bias, scale=scale, dropout_p=dropout)
 
 
 def prefill(model, tape, observed, plan, backend):

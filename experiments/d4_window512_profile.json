@@ -1,0 +1,63 @@
+{
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 256,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 12,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime"
+    ],
+    "kernel_sources": [],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-d4-window512"
+  },
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "seed": 101,
+  "kind": "gr_d4_window512",
+  "name": "d4-window512-backward-and-latency",
+  "execution": {
+    "worker_devices": [
+      "cuda:0"
+    ],
+    "kaggle_gpu": "T4",
+    "cpu_threads_per_worker": 1
+  },
+  "profile": {
+    "physical_batch_size": 16,
+    "accumulation": 4,
+    "warmup": 4,
+    "iterations": 12
+  }
+}

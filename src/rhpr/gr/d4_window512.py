@@ -1,0 +1,234 @@
+"""Profile the same grouped D4 objective with dense and tiled history attention."""
+from functools import partial
+import json
+from pathlib import Path
+import subprocess
+import sys
+from time import perf_counter
+
+import numpy as np
+import torch
+
+from rhpr.gr.experiment import _autocast, _event, _model_batch, _write
+from rhpr.gr.ml1m_full_decoder import build_full_decoder, generate_next
+from rhpr.gr.yambda_blocked_prefill import HistoryPlan, prefill
+from rhpr.gr.yambda_dual_attention import clamp_fp16
+from rhpr.gr.yambda_prefill_finetune import sid_loss, target_states
+
+
+def history_cache(model, tape, observed, *, window, tiled):
+    from transformers.cache_utils import DynamicCache
+
+    stack = model.decoder.decoder
+    attention = stack.block[0].layer[0].SelfAttention
+    plan = HistoryPlan(observed, attention, 'token' if window else 'dense', window or 64,
+                       64 if tiled else None, sid_width=model.num_hierarchies)
+    cache = DynamicCache(config=stack.config)
+    states = stack.dropout(tape)
+    for k, block in enumerate(stack.block):
+        layer = block.layer[0]
+        attention = layer.SelfAttention
+        normalized = layer.layer_norm(states)
+        shape = (*normalized.shape[:2], attention.n_heads, attention.key_value_proj_dim)
+        query, key, value = (linear(normalized).view(shape).transpose(1, 2)
+                             for linear in (attention.q, attention.k, attention.v))
+        if k == 0:
+            dropout = attention.dropout if model.training else 0.0
+            attend = plan.bind('efficient' if tiled and tape.is_cuda else 'sdpa',
+                               dropout=dropout, dtype=query.dtype)
+        cache.update(key, value, k)
+        output = attend(query, key, value, scale=attention.scaling)
+        delta = attention.o(output.transpose(1, 2).reshape(*states.shape[:2], -1))
+        states = clamp_fp16(states + layer.dropout(delta))
+        states = clamp_fp16(block.layer[-1](states))
+    return cache
+
+
+def train_loss(model, batch, *, window, tiled):
+    cache = partial(history_cache, window=window, tiled=tiled)
+    states = target_states(model, batch, window_items=0, same_level=False, history_cache=cache)
+    return sid_loss(model, states, batch['future_ids'])
+
+
+def eval_prefill(model, tape, observed, *, window, tiled):
+    attention = model.decoder.decoder.block[0].layer[0].SelfAttention
+    plan = HistoryPlan(observed[:, :-1], attention, 'token' if window else 'dense', window or 64,
+                       64 if tiled else None, sid_width=model.num_hierarchies)
+    return prefill(model, tape, observed, plan, 'efficient' if tiled and tape.is_cuda else 'sdpa')
+
+
+def configure_prediction(model, window, tiled):
+    model.generate = partial(generate_next, model, history_prefill=partial(eval_prefill, window=window, tiled=tiled))
+
+
+def relative_error(actual, reference):
+    return float((actual.float()-reference.float()).norm() / reference.float().norm().clamp_min(1e-10))
+
+
+def verify_backward(model, batch, *, precision, threshold):
+    """Compare complete model gradients, including T5 bias and SID heads, without dropout."""
+    params = dict(model.named_parameters())
+    comparisons = {}
+    model.eval()
+    for window in (32, 64):
+        losses, gradients = [], []
+        for tiled in (False, True):
+            with _autocast(precision, str(batch['input_ids'].device)):
+                loss = train_loss(model, batch, window=window, tiled=tiled)
+            grads = torch.autograd.grad(loss, tuple(params.values()), allow_unused=True)
+            losses.append(float(loss.detach()))
+            gradients.append(grads)
+        errors = {}
+        for (name, _), dense, blocked in zip(params.items(), *gradients, strict=True):
+            if dense is None and blocked is None:
+                continue
+            if dense is None or blocked is None or not torch.isfinite(blocked).all():
+                raise RuntimeError(f'Invalid backward for {name} with window {window}')
+            errors[name] = relative_error(blocked, dense)
+        bias = [error for name, error in errors.items() if 'relative_attention_bias' in name]
+        qkv = [error for name, error in errors.items() if name.endswith(('.q.weight', '.k.weight', '.v.weight'))]
+        if not bias or not qkv or max(errors.values()) > threshold or abs(losses[0]-losses[1]) > 0.03:
+            worst = max(errors, key=errors.get)
+            raise RuntimeError(f'Window {window} backward mismatch at {worst}: {errors[worst]:.6g}; losses {losses}')
+        comparisons[str(window)] = dict(loss_dense=losses[0], loss_tiled=losses[1],
+                                        max_parameter_relative_error=max(errors.values()),
+                                        bias_relative_error=max(bias), qkv_relative_error=max(qkv))
+    return comparisons
+
+
+def synthetic_catalogue(levels, codebook_size):
+    rng = np.random.default_rng(42)
+    rows = rng.integers(0, codebook_size, size=(8192, levels), dtype=np.int16)
+    return np.unique(rows, axis=0).astype(np.int32)
+
+
+def synthetic_batches(sids, rows, history_tokens, device):
+    rng = np.random.default_rng(101)
+    history_items = history_tokens // sids.shape[1]
+    contexts = rng.integers(0, len(sids), size=(rows, history_items))
+    targets = rng.integers(0, len(sids), size=(rows, 8))
+    # Exercise aligned histories and left padding without changing the nominal batch width.
+    contexts[1::4,:2] = -1
+    users = np.arange(rows)
+    train = contexts[:, :history_items-7], users, targets
+    evaluation = contexts, users, targets[:, 0]
+    return _model_batch(*train, sids, device), _model_batch(*evaluation, sids, device)
+
+
+def optimizer_benchmark(model, batch, window, tiled, settings):
+    from rhpr.gr.yambda_flex_pilot import measure
+
+    model.train()
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.003, weight_decay=0.0001)
+    scaler = torch.amp.GradScaler('cuda', init_scale=1024)
+    backward_finite = []
+    accumulation = settings['accumulation']
+
+    def step():
+        optimizer.zero_grad(set_to_none=True)
+        for _ in range(accumulation):
+            with _autocast('fp16', 'cuda:0'):
+                loss = train_loss(model, batch, window=window, tiled=tiled)
+            if not torch.isfinite(loss):
+                raise FloatingPointError('Nonfinite D4 profiling loss')
+            scaler.scale(loss / accumulation).backward()
+        scaler.unscale_(optimizer)
+        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        backward_finite.append(bool(torch.isfinite(norm)))
+        scaler.step(optimizer)
+        scaler.update()
+
+    torch.cuda.reset_peak_memory_stats()
+    ms = measure(step, settings['warmup'], settings['iterations'])
+    skips = sum(not ok for ok in backward_finite[settings['warmup']:])
+    if skips:
+        raise FloatingPointError(f'{skips} nonfinite timed AMP updates')
+    return dict(optimizer_step_ms=ms, timed_amp_skips=skips, training_peak_bytes=torch.cuda.max_memory_allocated())
+
+
+def benchmark(model, batches, settings):
+    from rhpr.gr.yambda_flex_pilot import measure
+
+    train, evaluation = batches
+    params = {name: v.cpu().clone() for name, v in model.state_dict().items()}
+    report = {}
+    ref_results = {}
+    for name, window, tiled in (
+        ('sa', None, False), ('w32_mask', 32, False), ('w32_tiled', 32, True),
+        ('w64_mask', 64, False), ('w64_tiled', 64, True),
+    ):
+        model.load_state_dict(params)
+        torch.manual_seed(101)
+        stats = optimizer_benchmark(model, train, window, tiled, settings)
+        model.load_state_dict(params)
+        model.eval()
+        configure_prediction(model, window, tiled)
+        eval_args = dict(attention_mask=evaluation['attention_mask_encoder'], input_ids=evaluation['input_ids'],
+                         user_id=evaluation['user_id'])
+        with torch.inference_mode():
+            # Match the established FP32 evaluation, including beam search and 4 or 8 SID levels.
+            ids, scores = model.generate(**eval_args)
+            if ids.shape[-1] != model.num_hierarchies or not torch.isfinite(scores).all():
+                raise RuntimeError('Invalid SID generation in profiler')
+            stats['fp32_beam_ms'] = measure(lambda: model.generate(**eval_args), 3, 10)
+            if window:
+                if not tiled:
+                    ref_results[window] = ids
+                else:
+                    ref = ref_results.pop(window)
+                    overlap = float((ids[:, :, None] == ref[:, None, :]).all(-1).any(-1).float().mean())
+                    if overlap < 0.99:
+                        raise ValueError(f'FP32 beam path mismatch: {overlap}')
+                    stats['beam_overlap'] = overlap
+        report[name] = stats
+        _event('d4_window512_profile_variant', levels=model.num_hierarchies, route=name, **stats)
+    return report
+
+
+def run(config, output):
+    from rhpr.gr.ml1m_window_tiger import prepare_window_runtime
+    from rhpr.gr.study_parallel import worker_environment
+
+    source = prepare_window_runtime(config, output)
+    plan = output / 'window512-plan.json'
+    _write(plan, dict(config=config, source=str(source), output=str(output)))
+    env = worker_environment(config, {'device': 'cuda:0'})
+    subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.d4_window512', str(plan)], env=env, check=True)
+    return json.loads((output / 'window512-metrics.json').read_text())
+
+
+def run_worker(plan):
+    import transformers
+    from rhpr.gr.ml1m_devices import check_worker
+
+    config, output = plan['config'], Path(plan['output'])
+    check_worker(config, transformers.__version__)
+    torch.set_num_threads(1)
+    settings = config['profile']
+    report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, history_tokens=512,
+                  seed=config['seed'], batch_size=settings['physical_batch_size'],
+                  accumulation=settings['accumulation'], cases={})
+    metrics = {}
+    for levels in (4, 8):
+        codebook = 256 if levels == 4 else 512
+        sids = synthetic_catalogue(levels, codebook)
+        model = build_full_decoder(sids, {**config['generator'], 'codebook_size':codebook},
+                                   config['seed'], plan['source']).cuda()
+        batches = synthetic_batches(sids, settings['physical_batch_size'], 512, 'cuda:0')
+        check_batch = {key: value[:2] for key, value in batches[0].items()}
+        _event('d4_window512_verify_backward', levels=levels)
+        start = perf_counter()
+        parity = verify_backward(model, check_batch, precision='fp16', threshold=0.04)
+        _event('d4_window512_backward_passed', levels=levels, seconds=perf_counter()-start, parity=parity)
+        results = benchmark(model, batches, settings)
+        report['cases'][str(levels)] = dict(parity=parity, variants=results)
+        for name, stats in results.items():
+            for metric, value in stats.items():
+                metrics[f'l{levels}_{name}_{metric}'] = value
+        _write(output / 'window512-profile.json', report)
+        del model
+    _write(output / 'window512-metrics.json', metrics)
+
+
+if __name__ == '__main__':
+    run_worker(json.loads(Path(sys.argv[1]).read_text()))

@@ -23,7 +23,7 @@ def embed_prefix(model, codes, observed, user_id):
     import torch
 
     shifted = model._add_repeating_offset_to_rows(
-        codes, model.num_embeddings_per_hierarchy, SID_LEVELS, observed)
+        codes, model.num_embeddings_per_hierarchy, model.num_hierarchies, observed)
     embedding = model.get_embedding_table('decoder')(shifted)
     user = model.user_embedding(user_id.reshape(-1) % model.user_embedding.num_embeddings)
     bos = model.decoder.bos_token.expand(len(codes), -1)
@@ -88,7 +88,7 @@ def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, 
     cache.reorder_cache(torch.arange(batch_size, device=input_ids.device).repeat_interleave(beam))
     mask = mask.repeat_interleave(beam, dim=0)
     embedding = model.get_embedding_table('decoder')
-    for level in range(1, SID_LEVELS):
+    for level in range(1, model.num_hierarchies):
         last_code = ids[:, :, -1].reshape(-1, 1) + (level - 1) * model.num_embeddings_per_hierarchy
         mask = torch.cat((mask, torch.ones_like(mask[:, :1])), dim=1)
         inputs = embedding(last_code)
