@@ -57,5 +57,12 @@
     ],
     "warmup": 8,
     "iterations": 30
+  },
+  "execution": {
+    "worker_devices": [
+      "cuda:0"
+    ],
+    "kaggle_gpu": "T4",
+    "cpu_threads_per_worker": 1
   }
 }

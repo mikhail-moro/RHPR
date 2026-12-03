@@ -1,5 +1,9 @@
 """LongT5-style causal blocks for the D4 historical cache."""
 from functools import partial
+import json
+from pathlib import Path
+import subprocess
+import sys
 from time import perf_counter
 
 import torch
@@ -205,17 +209,32 @@ def verify_gradients(model, device):
 
 
 def run(config, output):
-    import json
+    from rhpr.gr.ml1m_window_tiger import prepare_window_runtime
+    from rhpr.gr.study_parallel import worker_environment
+
+    source = prepare_window_runtime(config, output)
+    plan = output / 'blocked-prefill-plan.json'
+    plan.write_text(json.dumps(dict(config=config, source=str(source), output=str(output))))
+    # The Kaggle bootstrap imports legacy Transformers before the modern overlay is installed.
+    env = worker_environment(config, {'device': 'cuda:0'})
+    subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.yambda_blocked_prefill', str(plan)],
+                   env=env, check=True)
+    return json.loads((output / 'blocked-prefill-metrics.json').read_text())
+
+
+def run_worker(plan):
     from importlib.metadata import PackageNotFoundError, version
 
     import numpy as np
+    import transformers
+    from rhpr.gr.ml1m_devices import check_worker
     from rhpr.gr.ml1m_full_decoder import build_full_decoder, embed_prefix, generate_next
-    from rhpr.gr.ml1m_window_tiger import prepare_window_runtime
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 5):
-        raise RuntimeError('The pilot requires a Turing GPU')
+    config, source, output = plan['config'], plan['source'], Path(plan['output'])
+    check_worker(config, transformers.__version__)
     torch.set_num_threads(1)
-    source = prepare_window_runtime(config, output)
+    print(json.dumps(dict(phase='blocked_prefill_worker_ready', gpu=torch.cuda.get_device_name(),
+                          torch=torch.__version__, transformers=transformers.__version__)), flush=True)
     device = 'cuda:0'
     generator = torch.Generator(device=device).manual_seed(config['seed'])
     catalogue = np.random.default_rng(config['seed']).choice(256**4, size=8192, replace=False)
@@ -237,6 +256,7 @@ def run(config, output):
     spec = config['pilot']
     report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, cuda=torch.version.cuda,
                   params=sum(param.numel() for param in model.parameters()), xformers=xformers_version,
+                  transformers=transformers.__version__,
                   fused_dispatch=backend, fp32_grad_abs_max=correctness, cases={})
     print(json.dumps({key: value for key, value in report.items() if key != 'cases'}), flush=True)
     metrics = dict(params=report['params'], optimized_updates=0, fused_dispatch=backend)
@@ -252,7 +272,9 @@ def run(config, output):
                           sid_dense_mask=partial(prefill, plan=full, backend='sdpa'),
                           sid_blocks_eager=partial(prefill, plan=blocks, backend='eager'),
                           sid_blocks_fused=partial(prefill, plan=blocks, backend=backend))
+            print(json.dumps(dict(phase='blocked_prefill_parity_started', batch=batch)), flush=True)
             parity = verify_prefill(model, tape, observed, routes, code_inputs)
+            print(json.dumps(dict(phase='blocked_prefill_timing_started', batch=batch, parity=parity)), flush=True)
             prefill_calls = {name: partial(route, model, tape, observed) for name, route in routes.items()}
             end_to_end = {name: partial(generate_next, model, *code_inputs,
                                        history_prefill=None if name == 'sa_native' else route)
@@ -260,7 +282,7 @@ def run(config, output):
             timings = {scope: measure(calls, spec['iterations'], spec['warmup'])
                        for scope, calls in (('prefill', prefill_calls), ('beam_e2e', end_to_end))}
             profiles = {name: operators(call) for name, call in prefill_calls.items()}
-            if not any('efficient_attention_forward' in name or 'cutlass' in name.lower()
+            if not any('efficient_attention' in name or 'cutlass' in name.lower()
                        for name in profiles['sid_blocks_fused']):
                 raise RuntimeError(f'Expected CUTLASS or ATen efficient attention, got {profiles}')
             for scope, results in timings.items():
@@ -269,4 +291,8 @@ def run(config, output):
             report['cases'][str(batch)] = dict(timing=timings, operators=profiles, parity=parity)
             print(json.dumps(dict(batch=batch, parity=parity, metrics=metrics)), flush=True)
     (output / 'blocked-prefill-results.json').write_text(json.dumps(report, indent=2) + '\n')
-    return metrics
+    (output / 'blocked-prefill-metrics.json').write_text(json.dumps(metrics, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    run_worker(json.loads(Path(sys.argv[1]).read_text()))
