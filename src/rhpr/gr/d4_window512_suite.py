@@ -1,0 +1,164 @@
+"""Two matched seeds for SA and token SWA on the fixed long-history cohorts."""
+import argparse
+from copy import deepcopy
+from functools import partial
+import json
+from pathlib import Path
+from statistics import median
+import traceback
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+from rhpr.gr.d4_window512 import configure_prediction, train_loss
+from rhpr.gr.data import file_sha256
+from rhpr.gr.experiment import _event, _train_generator, _write
+from rhpr.gr.ml1m_full_decoder import build_full_decoder
+from rhpr.gr.study_parallel import atomic_json
+
+SPLIT_NAMES = ('train', 'validation', 'test')
+
+
+def example_arrays(original, name):
+    return tuple(original[f'{name}_{key}'] for key in ('contexts', 'users', 'targets'))
+
+
+def validate_split(cases, sids, users, blocks, levels):
+    if sids.ndim != 2 or sids.shape[1] != levels or np.any(sids < 0):
+        raise ValueError('Wrong SID index shape or negative codes')
+    for split, (prefix, uid, targets) in cases.items():
+        training = split == 'train'
+        rows = users*blocks if training else users
+        items = 512//levels - 7 if training else 512//levels
+        if (prefix.shape != (rows, items) or uid.shape != (rows,)
+                or targets.shape != ((rows, 8) if training else (rows,))):
+            raise ValueError(f'Unexpected long-history {split} shape')
+        if prefix.min() < 0 or prefix.max() >= len(sids) or targets.min() < 0 or targets.max() >= len(sids):
+            raise ValueError(f'{split} points outside the full-history SID input')
+    validation_users = cases['validation'][1]
+    if (len(np.unique(validation_users)) != users
+            or not np.array_equal(validation_users, cases['test'][1])
+            or not np.array_equal(np.repeat(validation_users, blocks), cases['train'][1])):
+        raise ValueError('Training and holdout users differ')
+
+
+def dataset_input(name, plan):
+    config = plan['config']
+    if name == 'yambda':
+        parent = Path(plan['yambda'])
+        with np.load(parent/'prepared-cases/anchors.npz',allow_pickle=False) as anchors:
+            keep = anchors['user_ids'][anchors['test_history_lengths'] >= 513]
+        cases = {}
+        for split in SPLIT_NAMES:
+            with np.load(parent/'prepared-cases'/f'{split}-cases.npz',allow_pickle=False) as f:
+                select = np.isin(f['user_ids'],keep)
+                cases[split] = f['contexts'][select], f['user_ids'][select], f['targets'][select]
+        sids=np.load(parent/'frozen-indexes/items-42.npy',allow_pickle=False)
+        validate_split(cases,sids,7700,2,4)
+        width = 256
+    else:
+        with np.load(plan['kuai'],allow_pickle=False) as f:
+            sids = f['sids']
+            cases = {split:example_arrays(f,split) for split in SPLIT_NAMES}
+        validate_split(cases,sids,config['kuai']['users'],1,8)
+        width = config['kuai']['codebook_size']
+    if sids.max() >= width:
+        raise ValueError('SID code exceeds the full codebook')
+    # The free beam only needs exact path-to-item lookup, so a trie is unnecessary.
+    sid_to_item = {tuple(map(int,row)):i for i,row in enumerate(sids)}
+    if len(sids)!=len(sid_to_item):
+        raise ValueError('Catalogue contains a duplicate complete SID')
+    index = SimpleNamespace(sids=sids,sid_to_item=sid_to_item,sid_length=sids.shape[1],num_items=len(sids))
+    return cases,index,width
+
+
+def fit(trial, cases, index, width, plan, output):
+    from rhpr.gr.sid_study import state_digest
+
+    config = deepcopy(plan['config'])
+    config['seed'] = trial['seed']
+    config['data'] = {'history_items':512//index.sid_length}
+    config['generator']['codebook_size'] = width
+    config['attention_route'] = trial
+    model = build_full_decoder(index.sids, config['generator'], trial['seed'], plan['source'])
+    initial = state_digest(model.state_dict())
+    model.cuda()
+    configure_prediction(model,trial['window'],trial['tiled_eval'])
+    selection = _train_generator(model,None,index,config,output,'cuda:0',
+                                 example_builder=lambda _, unused, split: cases[split],
+                                 loss_fn=partial(train_loss,window=trial['window'],tiled=trial['tiled_train']))
+    curves = json.loads((output/'training-curves.json').read_text())
+    if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
+        raise RuntimeError('Expected exactly ten full epochs and one quality validation')
+    return dict(seed=trial['seed'],dataset=trial['dataset'],window=trial['window'],
+                initialization_group=f"{trial['dataset']}_{trial['seed']}",initial_state_sha256=initial,
+                train_targets=len(cases['train'][2])*8,val_users=len(cases['validation'][1]),
+                warm_epoch_median_seconds=median(r['train_seconds'] for r in curves[1:]),
+                **selection)
+
+
+def run_worker(plan, slot):
+    import transformers
+    from rhpr.gr.ml1m_devices import check_worker
+
+    config = plan['config']
+    check_worker({'execution':{**config['execution'],'worker_devices':['cuda:0'],'kaggle_gpu':'T4'}},
+                 transformers.__version__)
+    torch.set_num_threads(1)
+    output=Path(plan['output'])
+    status_path=output/'workers'/f'worker-{slot}.json'
+    status=dict(results={},failures=[])
+    cached=None
+    for trial in plan['assignments'][slot]['trials']:
+        name=trial['id']
+        directory=output/'trials'/name
+        directory.mkdir(parents=True,exist_ok=True)
+        _event('d4_window512_quality_trial_start',trial=name,**{k:v for k,v in trial.items() if k!='id'})
+        try:
+            if trial['dataset']!=cached:
+                cases,index,width=dataset_input(trial['dataset'],plan)
+                cached=trial['dataset']
+            status['results'][name]=fit(trial,cases,index,width,plan,directory)
+            _event('d4_window512_quality_trial_complete',trial=name,**status['results'][name])
+        except Exception as error:
+            (directory/'failure.log').write_text(traceback.format_exc())
+            status['failures'].append(dict(trial=name,error_type=type(error).__name__,message=str(error)))
+            _event('d4_window512_quality_trial_failed',**status['failures'][-1])
+            atomic_json(status_path,status)
+            raise
+        atomic_json(status_path,status)
+        torch.cuda.empty_cache()
+
+
+def run(config, output):
+    from rhpr.gr.ae_suite import assignments, launch_workers
+    from rhpr.gr.ml1m_window_tiger import prepare_window_runtime
+    from rhpr.gr.pair_test import locate_parent
+    from rhpr.offline_runtime import resolve_dataset_directory
+
+    yambda = locate_parent(config['yambda'])
+    kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
+    if file_sha256(kuai)!=config['kuai']['sha256']:
+        raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
+    expected={(d,s,w) for d in ('yambda','kuai') for s in (101,202) for w in (None,32,64)}
+    if {(t['dataset'],t['seed'],t['window']) for t in config['trials']}!=expected or len(config['trials'])!=len(expected):
+        raise ValueError('Expected SA/W32/W64 on both datasets and both seeds')
+    source=prepare_window_runtime(config,output)
+    (output/'workers').mkdir()
+    plan_path=output/'window512-quality-plan.json'
+    _write(plan_path,dict(config=config,source=str(source),output=str(output),
+                          yambda=str(yambda),kuai=str(kuai),
+                          assignments=assignments(config,torch.cuda.device_count())))
+    summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
+    return {f'{name}_{metric}':row[metric] for name,row in summary['results'].items()
+            for metric in ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',
+                           'training_examples_per_epoch','optimizer_updates','amp_skipped_updates')}
+
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--plan',type=Path,required=True)
+    parser.add_argument('--slot',type=int,required=True)
+    args=parser.parse_args()
+    run_worker(json.loads(args.plan.read_text()),args.slot)
