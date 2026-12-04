@@ -101,6 +101,21 @@ jobs:
       - name: Install Colab CLI
         # Pin the official revision that supports SSH commands and binary transfers.
         run: python -m pip install 'google-colab-cli @ git+https://github.com/googlecolab/google-colab-cli.git@aa01a39019ed6570c7496ec8ec5330daf1730b33'
+      - name: Apply Colab CLI SSH handshake fix
+        if: inputs.task != 'usage'
+        # Backport https://github.com/googlecolab/google-colab-cli/pull/325 to the pin above.
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from colab_cli.commands import ssh
+
+          source = Path(ssh.__file__)
+          contents = source.read_text()
+          old = "ws.connect(url, header=header)"
+          if contents.count(old) != 1:
+              raise SystemExit("Review the SSH handshake backport for this Colab CLI revision.")
+          source.write_text(contents.replace(old, "ws.connect(url, header=header, suppress_origin=True)"))
+          PY
       - name: Load Google account credentials
         env:
           COLAB_GOOGLE_ADC: ${{ secrets.COLAB_GOOGLE_ADC }}
