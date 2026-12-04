@@ -86,6 +86,12 @@ def fit(trial, cases, index, width, plan, output):
     model.cuda()
     configure_prediction(model,trial['window'],trial['tiled_eval'])
     resume_from = Path(plan['checkpoint_parent']) / 'trials' / trial['id'] if plan.get('checkpoint_parent') else None
+    if resume_from is not None:
+        source_curves = json.loads((resume_from/'training-curves.json').read_text())
+        previous_validations = [row['epoch'] for row in source_curves if 'validation' in row]
+        resumed_from_epoch = config['continuation']['epoch']
+        if not previous_validations or previous_validations[-1] != resumed_from_epoch:
+            raise ValueError('The source checkpoint must end at its registered validation epoch')
     selection = _train_generator(model,None,index,config,output,'cuda:0',
                                  example_builder=lambda _, unused, split: cases[split],
                                  resume_from=resume_from,
@@ -98,9 +104,8 @@ def fit(trial, cases, index, width, plan, output):
         training = config['training']
         last = selection['training_epochs']
         validation_epochs = [row['epoch'] for row in curves if 'validation' in row]
-        resumed_from_epoch = config['continuation']['epoch']
-        expected_validation = [resumed_from_epoch, *range(
-            resumed_from_epoch + training['validation_interval'], last + 1, training['validation_interval'])]
+        interval = training['validation_interval']
+        expected_validation = previous_validations + list(range(resumed_from_epoch + interval, last + 1, interval))
         if (selection['resumed_from_epoch'] != resumed_from_epoch
                 or not training['min_epochs'] <= last <= training['max_epochs']
                 or selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
@@ -190,7 +195,9 @@ def run(config, output):
         levels = 4 if dataset == 'yambda' else 8
         windows = tuple(n*levels for n in item_windows)
     else:
-        datasets = ('yambda','kuai')
+        datasets = tuple(continuation.get('datasets', ('yambda','kuai'))) if continuation else ('yambda','kuai')
+        if not datasets or len(set(datasets)) != len(datasets) or set(datasets) - {'yambda','kuai'}:
+            raise ValueError('Invalid attention continuation datasets')
         windows = (None, 64) if continuation else (None, 32, 64)
     yambda = locate_parent(config['yambda']) if 'yambda' in datasets else None
     kuai = None

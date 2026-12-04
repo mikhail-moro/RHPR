@@ -1,0 +1,237 @@
+{
+  "backend_profile": "https://www.kaggle.com/code/carasik/rhpr-d4-window512-profile/versions/1",
+  "compare_initialization_by_shape": true,
+  "continuation": {
+    "epoch": 40,
+    "datasets": [
+      "yambda"
+    ],
+    "parent": {
+      "kernel": "carasik/rhpr-d4-window512-plateau",
+      "git_sha": "af9026f887fa7ca90b48763c951ef6483d129ad2",
+      "files": {
+        "run-manifest.json": {
+          "size_bytes": 10068,
+          "sha256": "0d770b1032a7d4153decf45a00e5d9d282d6cc2106836fb37f55d75c157c0e89"
+        },
+        "suite-results.json": {
+          "size_bytes": 9351,
+          "sha256": "544f561168a1bccb6aab44efb2ede8bbaabbc0f9ad67be1236fb748fd067c702"
+        },
+        "trials/yambda_sa_101/training-curves.json": {
+          "size_bytes": 18078,
+          "sha256": "f4203c4901ae8ed1487f33eabab294b1a3f9b8f18871d38ed1e1ed90318033d0"
+        },
+        "trials/yambda_sa_101/training-selection.json": {
+          "size_bytes": 1099,
+          "sha256": "3f9e00f37e404c326389a3b00cce23afdef8caec48f2ba616f44db00a8a5a953"
+        },
+        "trials/yambda_sa_202/training-curves.json": {
+          "size_bytes": 18050,
+          "sha256": "92a5d02c7ae066090212b8e85d08e3e4d30ade800f23b58773d26d8e4b3c0b9a"
+        },
+        "trials/yambda_sa_202/training-selection.json": {
+          "size_bytes": 1097,
+          "sha256": "adeb7a990a561e83091198d6f0e3cb107b5bd81828ef2d9a57aca603950d7326"
+        },
+        "trials/yambda_w64_101/training-curves.json": {
+          "size_bytes": 18156,
+          "sha256": "d790c7fc36b3e9d65479dcf6fea4cccbb693c92ab0f90ccb6682a78dac9e4ea5"
+        },
+        "trials/yambda_w64_101/training-selection.json": {
+          "size_bytes": 1101,
+          "sha256": "6bb27276b57817a783c0aec7448c9521e9fc16aa2ea94a5c577aad163c03d105"
+        },
+        "trials/yambda_w64_202/training-curves.json": {
+          "size_bytes": 18119,
+          "sha256": "538a92321b7f9fe3b0548f74caf81417613fd6ded0f33a487ea23650f51d6c8b"
+        },
+        "trials/yambda_w64_202/training-selection.json": {
+          "size_bytes": 1102,
+          "sha256": "4a8883cd7de689d35a1648d6850ab224bb707c0f6c8ab327e3c8de82f367f414"
+        },
+        "trials/yambda_sa_101/generator-last.pt": {
+          "size_bytes": 37773607,
+          "sha256": "424f3da214f42f53d28c5902992d6afe59497b0a01553518963ca5b91c3e46c5"
+        },
+        "trials/yambda_sa_101/generator-best.pt": {
+          "size_bytes": 12593841,
+          "sha256": "4d0ce4b22b500625bf82a9eab15495d4449d87ec0763222c87ba29d0c846ad54"
+        },
+        "trials/yambda_sa_202/generator-last.pt": {
+          "size_bytes": 37773671,
+          "sha256": "2f9b483446108227aa669fa7eef4ea0190c7bf4d8be4f5969bb11063fa8cfbbe"
+        },
+        "trials/yambda_sa_202/generator-best.pt": {
+          "size_bytes": 12593841,
+          "sha256": "35e877b9e73486d0cd531809bd1a446cac19ed04ab461652323144905da968bd"
+        },
+        "trials/yambda_w64_101/generator-last.pt": {
+          "size_bytes": 37773607,
+          "sha256": "9ca67233debd74c34bab1837c938cfffd6bf04c04c3ef5c4b71a5454f2b876b0"
+        },
+        "trials/yambda_w64_101/generator-best.pt": {
+          "size_bytes": 12593905,
+          "sha256": "498ceeb760e149b6ca96931bdfa787faf201d89aa9365b2b0722afea522f9ea1"
+        },
+        "trials/yambda_w64_202/generator-last.pt": {
+          "size_bytes": 37773671,
+          "sha256": "a2d03fe76aab0117d6c4db9a8f73dcb191ad221409c8aeee0c728896fb1ba626"
+        },
+        "trials/yambda_w64_202/generator-best.pt": {
+          "size_bytes": 12593905,
+          "sha256": "596a868b5b818bad0ade6a9e01e52bb7c7bcc158f290ef7635fc2c4eff43c386"
+        }
+      }
+    }
+  },
+  "execution": {
+    "cpu_threads_per_worker": 1,
+    "worker_devices": [
+      "cuda:0",
+      "cuda:1"
+    ]
+  },
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 256,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 12,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime"
+    ],
+    "kernel_sources": [
+      "carasik/rhpr-yambda-last16-d4-window16-recent128",
+      "carasik/rhpr-d4-window512-plateau"
+    ],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "kind": "gr_d4_window512_quality",
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "name": "d4-window512-yambda-plateau65",
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-d4-window512-yambda-plateau65"
+  },
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "seed": 101,
+  "training": {
+    "amp": true,
+    "batch_size": 64,
+    "cpu_threads": 1,
+    "device": "cuda",
+    "evaluation_batch_size": 16,
+    "evaluation_precision": "fp32",
+    "grad_clip_norm": 1.0,
+    "learning_rate": 0.003,
+    "max_epochs": 65,
+    "max_seconds": 4300,
+    "min_epochs": 20,
+    "patience": 2,
+    "patience_epochs": 10,
+    "physical_batch_size": 16,
+    "precision": "fp16",
+    "scheduler": {
+      "kind": "warmup_cosine",
+      "min_lr": 0.001,
+      "total_epochs": 30,
+      "warmup_epochs": 2
+    },
+    "targets_per_row": 8,
+    "validate_first_epoch": false,
+    "validation_interval": 5,
+    "weight_decay": 0.0001
+  },
+  "trials": [
+    {
+      "dataset": "yambda",
+      "id": "yambda_sa_101",
+      "seed": 101,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_sa_202",
+      "seed": 202,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_w64_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 64
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_w64_202",
+      "seed": 202,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 64
+    }
+  ],
+  "yambda": {
+    "files": {
+      "frozen-indexes/items-42.npy": {
+        "sha256": "0c622f86540a7e31a54f815d14ce1d5616a0f0dbf67ed72573cb8debf9ddd942",
+        "size_bytes": 26221952
+      },
+      "prepared-cases/anchors.npz": {
+        "sha256": "e5d62e6f0d7d2474917eabbbf56956f6d3a0ea736cd9302e4fa89ada04865749",
+        "size_bytes": 294826
+      },
+      "prepared-cases/test-cases.npz": {
+        "sha256": "5d280ee94b9ff2eee05c89855fa27e6e91aa04e01329c80479f3d73368dc9a6c",
+        "size_bytes": 4802176
+      },
+      "prepared-cases/train-cases.npz": {
+        "sha256": "369382d3eb9305c3c0d59ed0eeea39f420f6f26911a4c54bd7b68f972313ef5d",
+        "size_bytes": 9603588
+      },
+      "prepared-cases/validation-cases.npz": {
+        "sha256": "cd5d4aa1d0bced68c20c03684ee2c569aef65ff352c225db2f555bd67b143006",
+        "size_bytes": 4802176
+      },
+      "run-manifest.json": {
+        "sha256": "28ce9d92caa07ae596e19a29cee83a2112551dbf503051030ab4bb92bca505aa",
+        "size_bytes": 6028
+      }
+    },
+    "git_sha": "e5ad9a1a80640584125b92883c3a6aba225fbbe0",
+    "kernel": "carasik/rhpr-yambda-last16-d4-window16-recent128"
+  }
+}
