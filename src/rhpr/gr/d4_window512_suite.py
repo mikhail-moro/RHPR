@@ -13,7 +13,7 @@ import torch
 
 from rhpr.gr.d4_window512 import configure_prediction, train_loss
 from rhpr.gr.data import file_sha256
-from rhpr.gr.experiment import _event, _train_generator, _write
+from rhpr.gr.experiment import _evaluate, _event, _train_generator, _write
 from rhpr.gr.ml1m_full_decoder import build_full_decoder
 from rhpr.gr.study_parallel import atomic_json
 
@@ -85,16 +85,42 @@ def fit(trial, cases, index, width, plan, output):
     initial = state_digest(model.state_dict())
     model.cuda()
     configure_prediction(model,trial['window'],trial['tiled_eval'])
+    resume_from = Path(plan['checkpoint_parent']) / 'trials' / trial['id'] if plan.get('checkpoint_parent') else None
     selection = _train_generator(model,None,index,config,output,'cuda:0',
                                  example_builder=lambda _, unused, split: cases[split],
+                                 resume_from=resume_from,
                                  loss_fn=partial(train_loss,window=trial['window'],tiled=trial['tiled_train']))
     curves = json.loads((output/'training-curves.json').read_text())
-    if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
-        raise RuntimeError('Expected exactly ten full epochs and one quality validation')
+    if resume_from is None:
+        if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
+            raise RuntimeError('Expected exactly ten full epochs and one quality validation')
+    else:
+        training = config['training']
+        last = selection['training_epochs']
+        validation_epochs = [row['epoch'] for row in curves if 'validation' in row]
+        resumed_from_epoch = config['continuation']['epoch']
+        expected_validation = [resumed_from_epoch, *range(
+            resumed_from_epoch + training['validation_interval'], last + 1, training['validation_interval'])]
+        if (selection['resumed_from_epoch'] != resumed_from_epoch
+                or not training['min_epochs'] <= last <= training['max_epochs']
+                or selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
+                or validation_epochs != expected_validation or validation_epochs[-1] != last):
+            raise RuntimeError('The plateau continuation did not follow its registered epoch and validation schedule')
+        test, ids, scores = _evaluate(
+            model, cases['test'], index, training['evaluation_batch_size'], 'cuda:0',
+            precision=training['evaluation_precision'],
+        )
+        _write(output/'test-metrics.json', dict(epoch=selection['best_epoch'], **test))
+        np.savez_compressed(output/'test-best-predictions.npz', semantic_ids=ids, scores=scores,
+                            user_ids=cases['test'][1], target_item_ids=cases['test'][2])
+        selection.update(test_ndcg10=test['ndcg@10'],test_recall10=test['recall@10'],
+                         test_seconds=test['seconds'])
     return dict(seed=trial['seed'],dataset=trial['dataset'],window=trial['window'],
                 initialization_group=f"{trial['dataset']}_{trial['seed']}",initial_state_sha256=initial,
                 train_targets=len(cases['train'][2])*8,val_users=len(cases['validation'][1]),
-                warm_epoch_median_seconds=median(r['train_seconds'] for r in curves[1:]),
+                warm_epoch_median_seconds=median(
+                    r['train_seconds'] for r in curves[config.get('continuation', {}).get('epoch', 1):]
+                ),
                 **selection)
 
 
@@ -141,19 +167,38 @@ def run(config, output):
     kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
     if file_sha256(kuai)!=config['kuai']['sha256']:
         raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
-    expected={(d,s,w) for d in ('yambda','kuai') for s in (101,202) for w in (None,32,64)}
+    continuation = config.get('continuation')
+    windows = (None, 64) if continuation else (None, 32, 64)
+    expected={(d,s,w) for d in ('yambda','kuai') for s in (101,202) for w in windows}
     if {(t['dataset'],t['seed'],t['window']) for t in config['trials']}!=expected or len(config['trials'])!=len(expected):
-        raise ValueError('Expected SA/W32/W64 on both datasets and both seeds')
+        raise ValueError('Unexpected attention routes, seeds or datasets')
+    checkpoint_parent = locate_parent(continuation['parent']) if continuation else None
+    if checkpoint_parent:
+        previous = json.loads((checkpoint_parent/'run-manifest.json').read_text())['config']
+        trials = {trial['id']: trial for trial in previous['trials']}
+        if previous['training']['max_epochs'] != continuation['epoch'] or any(
+                trials.get(trial['id']) != trial for trial in config['trials']):
+            raise ValueError('The resumed attention route or source epoch differs from the original run')
+        for trial in config['trials']:
+            directory = checkpoint_parent/'trials'/trial['id']
+            for name in ('generator-best.pt', 'generator-last.pt'):
+                path = directory/name
+                if not path.is_file() or path.stat().st_size < 1_000_000:
+                    raise FileNotFoundError(f'Missing training state for {trial["id"]}: {name}')
     source=prepare_window_runtime(config,output)
     (output/'workers').mkdir()
     plan_path=output/'window512-quality-plan.json'
     _write(plan_path,dict(config=config,source=str(source),output=str(output),
                           yambda=str(yambda),kuai=str(kuai),
+                          checkpoint_parent=str(checkpoint_parent) if checkpoint_parent else None,
                           assignments=assignments(config,torch.cuda.device_count())))
     summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
-    return {f'{name}_{metric}':row[metric] for name,row in summary['results'].items()
-            for metric in ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',
-                           'training_examples_per_epoch','optimizer_updates','amp_skipped_updates')}
+    metrics = ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',
+               'training_examples_per_epoch','optimizer_updates','amp_skipped_updates')
+    if continuation:
+        metrics += ('test_ndcg10','test_recall10','test_seconds','best_epoch','training_epochs',
+                    'stopping_reason','continuation_optimizer_training_seconds')
+    return {f'{name}_{metric}':row[metric] for name,row in summary['results'].items() for metric in metrics}
 
 
 if __name__ == '__main__':

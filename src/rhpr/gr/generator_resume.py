@@ -31,7 +31,7 @@ def restore_training(model,optimizer,scaler,index,config,train,validation,source
             raise ValueError('Kaggle checkpoint epoch differs from the registered continuation')
     if previous['training'].get('scheduler') is not None and previous['training']['scheduler']!=config['training'].get('scheduler'):
         raise ValueError('resume changes an existing scheduler policy')
-    for key in ['seed','data','generator','sasrec']:
+    for key in ['seed','data','generator','sasrec','attention_route']:
         if previous.get(key)!=config.get(key):raise ValueError(f'resume changes {key}')
     for key in ['learning_rate','weight_decay','batch_size','physical_batch_size','precision','evaluation_precision','grad_clip_norm','sampling','loss_log_key']:
         if previous['training'].get(key)!=config['training'].get(key):raise ValueError(f'resume changes training.{key}')

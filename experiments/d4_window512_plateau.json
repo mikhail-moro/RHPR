@@ -1,0 +1,283 @@
+{
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 256,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 12,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime",
+      "carasik/rhpr-kuairecv2-long-view-window512"
+    ],
+    "kernel_sources": [
+      "carasik/rhpr-yambda-last16-d4-window16-recent128",
+      "carasik/rhpr-d4-window512-quality"
+    ],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-d4-window512-plateau"
+  },
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "seed": 101,
+  "kind": "gr_d4_window512_quality",
+  "name": "d4-window512-plateau",
+  "execution": {
+    "worker_devices": [
+      "cuda:0",
+      "cuda:1"
+    ],
+    "cpu_threads_per_worker": 1
+  },
+  "yambda": {
+    "kernel": "carasik/rhpr-yambda-last16-d4-window16-recent128",
+    "git_sha": "e5ad9a1a80640584125b92883c3a6aba225fbbe0",
+    "files": {
+      "run-manifest.json": {
+        "size_bytes": 6028,
+        "sha256": "28ce9d92caa07ae596e19a29cee83a2112551dbf503051030ab4bb92bca505aa"
+      },
+      "frozen-indexes/items-42.npy": {
+        "size_bytes": 26221952,
+        "sha256": "0c622f86540a7e31a54f815d14ce1d5616a0f0dbf67ed72573cb8debf9ddd942"
+      },
+      "prepared-cases/anchors.npz": {
+        "size_bytes": 294826,
+        "sha256": "e5d62e6f0d7d2474917eabbbf56956f6d3a0ea736cd9302e4fa89ada04865749"
+      },
+      "prepared-cases/train-cases.npz": {
+        "size_bytes": 9603588,
+        "sha256": "369382d3eb9305c3c0d59ed0eeea39f420f6f26911a4c54bd7b68f972313ef5d"
+      },
+      "prepared-cases/validation-cases.npz": {
+        "size_bytes": 4802176,
+        "sha256": "cd5d4aa1d0bced68c20c03684ee2c569aef65ff352c225db2f555bd67b143006"
+      },
+      "prepared-cases/test-cases.npz": {
+        "size_bytes": 4802176,
+        "sha256": "5d280ee94b9ff2eee05c89855fa27e6e91aa04e01329c80479f3d73368dc9a6c"
+      },
+      "trials/full_decoder_101/trial-result.json": {
+        "size_bytes": 2263,
+        "sha256": "1eb892dc87fe6ec4a61e2288805dedbd4a3a7cc65ac2d231e3de4bd18ce5303a"
+      },
+      "trials/full_decoder_101/test-best-predictions.npz": {
+        "size_bytes": 1552436,
+        "sha256": "644b78b7a6aabe5c3caf73b71037780b8ec8bb5da9b8e1b6d2dceb5ebd0f98c5"
+      }
+    }
+  },
+  "kuai": {
+    "path": "/kaggle/input/datasets/carasik/rhpr-kuairecv2-long-view-window512",
+    "sha256": "84239da72a26a9ff64dedbf3a4aab4237e33d2aeb87e9c8a8c382c41374fcd1a",
+    "users": 18442,
+    "codebook_size": 512,
+    "catalogue_items": 2783638,
+    "source_revision": "3ee6b54390b6356c4f98e0d55c7e09b08edaafd1"
+  },
+  "compare_initialization_by_shape": true,
+  "backend_profile": "https://www.kaggle.com/code/carasik/rhpr-d4-window512-profile/versions/1",
+  "training": {
+    "device": "cuda",
+    "cpu_threads": 1,
+    "batch_size": 64,
+    "physical_batch_size": 16,
+    "targets_per_row": 8,
+    "learning_rate": 0.003,
+    "weight_decay": 0.0001,
+    "amp": true,
+    "precision": "fp16",
+    "evaluation_precision": "fp32",
+    "grad_clip_norm": 1.0,
+    "max_epochs": 40,
+    "min_epochs": 20,
+    "patience": 2,
+    "validation_interval": 5,
+    "evaluation_batch_size": 16,
+    "max_seconds": 14000,
+    "validate_first_epoch": false,
+    "scheduler": {
+      "kind": "warmup_cosine",
+      "warmup_epochs": 2,
+      "total_epochs": 30,
+      "min_lr": 0.001
+    },
+    "patience_epochs": 10
+  },
+  "trials": [
+    {
+      "id": "yambda_sa_101",
+      "dataset": "yambda",
+      "seed": 101,
+      "window": null,
+      "tiled_train": false,
+      "tiled_eval": false
+    },
+    {
+      "id": "yambda_sa_202",
+      "dataset": "yambda",
+      "seed": 202,
+      "window": null,
+      "tiled_train": false,
+      "tiled_eval": false
+    },
+    {
+      "id": "yambda_w64_101",
+      "dataset": "yambda",
+      "seed": 101,
+      "window": 64,
+      "tiled_train": true,
+      "tiled_eval": true
+    },
+    {
+      "id": "yambda_w64_202",
+      "dataset": "yambda",
+      "seed": 202,
+      "window": 64,
+      "tiled_train": true,
+      "tiled_eval": true
+    },
+    {
+      "id": "kuai_sa_101",
+      "dataset": "kuai",
+      "seed": 101,
+      "window": null,
+      "tiled_train": false,
+      "tiled_eval": false
+    },
+    {
+      "id": "kuai_sa_202",
+      "dataset": "kuai",
+      "seed": 202,
+      "window": null,
+      "tiled_train": false,
+      "tiled_eval": false
+    },
+    {
+      "id": "kuai_w64_101",
+      "dataset": "kuai",
+      "seed": 101,
+      "window": 64,
+      "tiled_train": true,
+      "tiled_eval": true
+    },
+    {
+      "id": "kuai_w64_202",
+      "dataset": "kuai",
+      "seed": 202,
+      "window": 64,
+      "tiled_train": true,
+      "tiled_eval": true
+    }
+  ],
+  "continuation": {
+    "epoch": 10,
+    "parent": {
+      "kernel": "carasik/rhpr-d4-window512-quality",
+      "git_sha": "530fc375c27c03f55771eccc32c46de3101d1d08",
+      "files": {
+        "run-manifest.json": {
+          "size_bytes": 7079,
+          "sha256": "afb9dc2d866face91783b9fc0c375ec35ca347774d3fa372fe44a1ce73b754c0"
+        },
+        "suite-results.json": {
+          "size_bytes": 10270,
+          "sha256": "04d19bd58d077b55d3e0a3b86e682046b86cbb0a9cfa33f9f1b2f0ea1f28e459"
+        },
+        "trials/yambda_sa_101/training-curves.json": {
+          "size_bytes": 4276,
+          "sha256": "349504e699c8a18f928d1e11686e5035676e87aa69389ff39b822ee9bdd522eb"
+        },
+        "trials/yambda_sa_101/training-selection.json": {
+          "size_bytes": 932,
+          "sha256": "74788feb13c55742307f25d23fe0c78c337f61adba538546f5f6081425f6e652"
+        },
+        "trials/yambda_sa_202/training-curves.json": {
+          "size_bytes": 4260,
+          "sha256": "5d3574c929e143f06e51dfd03c5ea79384472c1de015fa6006dbfadc97896927"
+        },
+        "trials/yambda_sa_202/training-selection.json": {
+          "size_bytes": 934,
+          "sha256": "380e1a9554e76c0ac47d86865a7443c81593311ade6af4f9647c4a56d6e92667"
+        },
+        "trials/yambda_w64_101/training-curves.json": {
+          "size_bytes": 4286,
+          "sha256": "25130fb73d767c34540c34b70d0cd8817d69a375117d511109222b2a7e0ba866"
+        },
+        "trials/yambda_w64_101/training-selection.json": {
+          "size_bytes": 937,
+          "sha256": "dae9d20d94dcc0110a5398283e0514200a4f4cd9b254b37ed4567c34639bbe85"
+        },
+        "trials/yambda_w64_202/training-curves.json": {
+          "size_bytes": 4282,
+          "sha256": "8fb56da3016c4a3243701f3513da4c939eb7d52b0bac88f6b59c388a481201c1"
+        },
+        "trials/yambda_w64_202/training-selection.json": {
+          "size_bytes": 934,
+          "sha256": "4c2be554ead0f31707ba5c9c576bcecf776e16c8c36cb66c60ac614940bddc86"
+        },
+        "trials/kuai_sa_101/training-curves.json": {
+          "size_bytes": 4272,
+          "sha256": "7610da4778eb30d497814938ec12be381d27abd2a6684d0545bb901f7f82859b"
+        },
+        "trials/kuai_sa_101/training-selection.json": {
+          "size_bytes": 940,
+          "sha256": "d0bc0b61cb6d99e23f541770e801b4799df90c6d15ef7efd7abf4530307a388d"
+        },
+        "trials/kuai_sa_202/training-curves.json": {
+          "size_bytes": 4297,
+          "sha256": "712d19b00ad1ecab6ba68d15612eab4d91c07760e527e3545dfb26a465dddb31"
+        },
+        "trials/kuai_sa_202/training-selection.json": {
+          "size_bytes": 941,
+          "sha256": "5d4fcaa0d35fca19b1e8e91c84f43f80223ed2331bd671ecfcab5d8187e2f326"
+        },
+        "trials/kuai_w64_101/training-curves.json": {
+          "size_bytes": 4282,
+          "sha256": "a16063a9a61468f37dfbcc4ebf78404d600c5473e90b7438d59c0c79925b2659"
+        },
+        "trials/kuai_w64_101/training-selection.json": {
+          "size_bytes": 946,
+          "sha256": "9c50700609e329c4ecaed16767f4285c4fca58b782837a465f59066b5046c952"
+        },
+        "trials/kuai_w64_202/training-curves.json": {
+          "size_bytes": 4293,
+          "sha256": "d78d08a95d6cab2188ad0ff624ab04e2477d1dcfc6e994bd7592dc106a54d77a"
+        },
+        "trials/kuai_w64_202/training-selection.json": {
+          "size_bytes": 943,
+          "sha256": "07239a2b29ea685d8629e85cb957addc8d228eee77e0afb5acc97338a116c306"
+        }
+      }
+    }
+  }
+}
