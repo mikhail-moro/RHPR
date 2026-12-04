@@ -24,7 +24,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from rhpr.checkpoint_archive import CHECKPOINT_FILES, unpack_checkpoint
 
 GPU_TYPES = ("T4", "L4", "A100", "H100")
-GPU_EXPERIMENTS = {"gr_ml1m_last8", "gr_ml1m_last8_pairs", "gr_ml1m_mixed64_input_ablations"}
+GPU_EXPERIMENTS = {"gr_ml1m_last8", "gr_ml1m_last8_pairs", "gr_ml1m_mixed64_input_ablations",
+                   "gr_d4_window512_quality"}
 GPU_ALLOCATION_TIMEOUT_SECONDS = 45 * 60
 REMOTE = "/content/rhpr-job"
 SLUG = r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+"
@@ -44,7 +45,7 @@ def colab_config(config, gpu, trial=None):
             raise ValueError("the CPU smoke run expects a synthetic experiment")
     else:
         if gpu not in GPU_TYPES or config.get("kind") not in GPU_EXPERIMENTS:
-            raise ValueError("Colab GPU support is available for the ML1M Last-8 experiment family")
+            raise ValueError("This experiment has no registered Colab GPU runner")
         config["execution"].update(colab_gpu=gpu, worker_devices=["cuda:0"])
     if trial is not None:
         if gpu == "cpu" or not config.get("depth_pilot"):
@@ -141,6 +142,11 @@ def stage_datasets(root, config, datasets, log):
         slug, subdirectory = dataset_location(movie["path"])
         if slug in datasets:
             task_files[slug] = {subdirectory / "ml-1m-source.bin": movie["source_zip_sha256"]}
+    kuai = config.get("kuai")
+    if kuai:
+        slug, subdirectory = dataset_location(kuai["path"])
+        if slug in datasets:
+            task_files[slug] = {subdirectory / "kuai-window512.npz": kuai["sha256"]}
     if set(task_files) != set(datasets):
         raise ValueError("Colab requires pinned files for every Kaggle dataset source")
     for slug, files in task_files.items():

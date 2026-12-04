@@ -65,12 +65,12 @@ def relative_error(actual, reference):
     return float((actual.float()-reference.float()).norm() / reference.float().norm().clamp_min(1e-10))
 
 
-def verify_backward(model, batch, *, precision, threshold):
+def verify_backward(model, batch, *, precision, threshold, windows=(32, 64)):
     """Compare complete model gradients, including T5 bias and SID heads, without dropout."""
     params = dict(model.named_parameters())
     comparisons = {}
     model.eval()
-    for window in (32, 64):
+    for window in windows:
         losses, gradients = [], []
         for tiled in (False, True):
             with _autocast(precision, str(batch['input_ids'].device)):

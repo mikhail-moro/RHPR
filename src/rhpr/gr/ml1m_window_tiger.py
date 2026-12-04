@@ -703,7 +703,8 @@ def prepare_window_runtime(config, output):
 
     roots = {name: resolve_dataset_directory(config[name]['path']) for name in ('resources', 'modern_runtime')}
     for name, root in roots.items():
-        verify_resources(root, config[name]['manifest_sha256'])
+        verify_resources(root, config[name]['manifest_sha256'],
+                         include_prefixes=config[name].get('include_prefixes', ()))
     scratch = Path(config['resources']['scratch_path'])
     source = prepare_grid_source(unpack_grid(roots['resources'] / 'grid-source.bin', scratch / 'original'),
                                  scratch / 'grid')

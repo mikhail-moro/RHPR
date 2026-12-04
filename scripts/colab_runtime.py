@@ -16,6 +16,7 @@ def mount_config(workspace, kaggle):
         ("runtime", ("wheel_path", "target_site")),
         ("modern_runtime", ("path",)),
         ("movie_input", ("path",)),
+        ("kuai", ("path",)),
     ):
         paths = config.get(section, {})
         for name in fields:

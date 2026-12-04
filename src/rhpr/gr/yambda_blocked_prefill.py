@@ -28,8 +28,8 @@ class HistoryPlan:
     def __init__(self, observed, attention, mode, window, block_width=None, sid_width=4):
         from rhpr.gr.yambda_flex_pilot import position_buckets
 
-        if window % sid_width or (block_width is not None and block_width < window):
-            raise ValueError('Expected whole SID windows and a block at least as wide as the window')
+        if window < 1 or window % sid_width or (block_width is not None and block_width < 1):
+            raise ValueError('Expected a positive whole-SID window and positive block width')
         self.batch, self.length = observed.shape
         self.block_width = block_width
         self.attention = attention
@@ -42,7 +42,8 @@ class HistoryPlan:
             blocks = (self.length + block_width - 1) // block_width
             block_starts = torch.arange(blocks, device=device)[:, None] * block_width
             queries = block_starts + torch.arange(block_width, device=device)
-            keys = block_starts + torch.arange(-block_width, block_width, device=device)
+            lookback = max(block_width, window)
+            keys = block_starts + torch.arange(-lookback, block_width, device=device)
             self.key_indices = keys.clamp(0, self.length - 1)
             query_pos, key_pos = queries[:, :, None], keys[:, None, :]
         self.visible = history_visibility(query_pos, key_pos, start, self.length, sid_width, window, mode)

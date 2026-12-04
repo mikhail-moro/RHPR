@@ -129,8 +129,10 @@ def run_worker(plan, slot):
     from rhpr.gr.ml1m_devices import check_worker
 
     config = plan['config']
-    check_worker({'execution':{**config['execution'],'worker_devices':['cuda:0'],'kaggle_gpu':'T4'}},
-                 transformers.__version__)
+    execution = {**config['execution'], 'worker_devices': ['cuda:0']}
+    if not execution.get('colab_gpu'):
+        execution['kaggle_gpu'] = 'T4'
+    check_worker({'execution': execution}, transformers.__version__)
     torch.set_num_threads(1)
     output=Path(plan['output'])
     status_path=output/'workers'/f'worker-{slot}.json'
@@ -144,6 +146,18 @@ def run_worker(plan, slot):
         try:
             if trial['dataset']!=cached:
                 cases,index,width=dataset_input(trial['dataset'],plan)
+                if config.get('item_window_sweep'):
+                    from rhpr.gr.d4_window512 import synthetic_batches, verify_backward
+
+                    sample = index.sids[:4096]
+                    probe = build_full_decoder(
+                        sample, {**config['generator'], 'codebook_size': width}, trial['seed'], plan['source']
+                    ).cuda()
+                    batch, _ = synthetic_batches(sample, 2, 512, 'cuda:0')
+                    windows = sorted({entry['window'] for entry in config['trials']})
+                    checks = verify_backward(probe, batch, precision='fp16', threshold=0.04, windows=windows)
+                    _event('d4_window512_sweep_backward_passed', dataset=trial['dataset'], parity=checks)
+                    del probe, batch
                 cached=trial['dataset']
             status['results'][name]=fit(trial,cases,index,width,plan,directory)
             _event('d4_window512_quality_trial_complete',trial=name,**status['results'][name])
@@ -163,13 +177,28 @@ def run(config, output):
     from rhpr.gr.pair_test import locate_parent
     from rhpr.offline_runtime import resolve_dataset_directory
 
-    yambda = locate_parent(config['yambda'])
-    kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
-    if file_sha256(kuai)!=config['kuai']['sha256']:
-        raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
+    from rhpr.gr.ml1m_devices import assignments_for, devices_for
+
     continuation = config.get('continuation')
-    windows = (None, 64) if continuation else (None, 32, 64)
-    expected={(d,s,w) for d in ('yambda','kuai') for s in (101,202) for w in windows}
+    sweep = config.get('item_window_sweep')
+    if sweep:
+        dataset, item_windows = sweep['dataset'], sweep['item_windows']
+        if continuation or dataset not in ('yambda','kuai') or not item_windows or any(
+                n not in (2,4,8,16,32) for n in item_windows) or len(set(item_windows)) != len(item_windows):
+            raise ValueError('Invalid item-window sweep')
+        datasets = (dataset,)
+        levels = 4 if dataset == 'yambda' else 8
+        windows = tuple(n*levels for n in item_windows)
+    else:
+        datasets = ('yambda','kuai')
+        windows = (None, 64) if continuation else (None, 32, 64)
+    yambda = locate_parent(config['yambda']) if 'yambda' in datasets else None
+    kuai = None
+    if 'kuai' in datasets:
+        kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
+        if file_sha256(kuai)!=config['kuai']['sha256']:
+            raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
+    expected={(d,s,w) for d in datasets for s in (101,202) for w in windows}
     if {(t['dataset'],t['seed'],t['window']) for t in config['trials']}!=expected or len(config['trials'])!=len(expected):
         raise ValueError('Unexpected attention routes, seeds or datasets')
     checkpoint_parent = locate_parent(continuation['parent']) if continuation else None
@@ -191,7 +220,8 @@ def run(config, output):
     _write(plan_path,dict(config=config,source=str(source),output=str(output),
                           yambda=str(yambda),kuai=str(kuai),
                           checkpoint_parent=str(checkpoint_parent) if checkpoint_parent else None,
-                          assignments=assignments(config,torch.cuda.device_count())))
+                          assignments=assignments_for(config, devices_for(config))
+                          if config['execution'].get('colab_gpu') else assignments(config,torch.cuda.device_count())))
     summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
     metrics = ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',
                'training_examples_per_epoch','optimizer_updates','amp_skipped_updates')
