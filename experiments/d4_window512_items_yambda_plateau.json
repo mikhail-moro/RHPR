@@ -1,0 +1,294 @@
+{
+  "backend_profile": "https://www.kaggle.com/code/carasik/rhpr-d4-window512-profile/versions/1",
+  "compare_initialization_by_shape": true,
+  "execution": {
+    "cpu_threads_per_worker": 1,
+    "worker_devices": [
+      "cuda:0",
+      "cuda:1"
+    ]
+  },
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 256,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 12,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "item_window_sweep": {
+    "dataset": "yambda",
+    "item_windows": [
+      2,
+      4,
+      32
+    ]
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime"
+    ],
+    "kernel_sources": [
+      "carasik/rhpr-yambda-last16-d4-window16-recent128",
+      "carasik/rhpr-d4-window512-items-yambda"
+    ],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "kind": "gr_d4_window512_quality",
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "name": "d4-window512-items-yambda-plateau",
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "include_prefixes": [
+      "grid-source.bin",
+      "wheels/"
+    ],
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-d4-window512-items-yambda-plateau"
+  },
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "seed": 101,
+  "training": {
+    "amp": true,
+    "batch_size": 64,
+    "cpu_threads": 1,
+    "device": "cuda",
+    "evaluation_batch_size": 16,
+    "evaluation_precision": "fp32",
+    "grad_clip_norm": 1.0,
+    "learning_rate": 0.003,
+    "max_epochs": 65,
+    "max_seconds": 7800,
+    "min_epochs": 20,
+    "patience": 2,
+    "physical_batch_size": 16,
+    "precision": "fp16",
+    "scheduler": {
+      "kind": "warmup_cosine",
+      "min_lr": 0.001,
+      "total_epochs": 30,
+      "warmup_epochs": 2
+    },
+    "targets_per_row": 8,
+    "validate_first_epoch": false,
+    "validation_interval": 5,
+    "weight_decay": 0.0001,
+    "patience_epochs": 10
+  },
+  "trials": [
+    {
+      "dataset": "yambda",
+      "id": "yambda_items2_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 8
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_items2_202",
+      "seed": 202,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 8
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_items4_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 16
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_items4_202",
+      "seed": 202,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 16
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_items32_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 128
+    },
+    {
+      "dataset": "yambda",
+      "id": "yambda_items32_202",
+      "seed": 202,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 128
+    }
+  ],
+  "yambda": {
+    "files": {
+      "frozen-indexes/items-42.npy": {
+        "sha256": "0c622f86540a7e31a54f815d14ce1d5616a0f0dbf67ed72573cb8debf9ddd942",
+        "size_bytes": 26221952
+      },
+      "prepared-cases/anchors.npz": {
+        "sha256": "e5d62e6f0d7d2474917eabbbf56956f6d3a0ea736cd9302e4fa89ada04865749",
+        "size_bytes": 294826
+      },
+      "prepared-cases/test-cases.npz": {
+        "sha256": "5d280ee94b9ff2eee05c89855fa27e6e91aa04e01329c80479f3d73368dc9a6c",
+        "size_bytes": 4802176
+      },
+      "prepared-cases/train-cases.npz": {
+        "sha256": "369382d3eb9305c3c0d59ed0eeea39f420f6f26911a4c54bd7b68f972313ef5d",
+        "size_bytes": 9603588
+      },
+      "prepared-cases/validation-cases.npz": {
+        "sha256": "cd5d4aa1d0bced68c20c03684ee2c569aef65ff352c225db2f555bd67b143006",
+        "size_bytes": 4802176
+      },
+      "run-manifest.json": {
+        "sha256": "28ce9d92caa07ae596e19a29cee83a2112551dbf503051030ab4bb92bca505aa",
+        "size_bytes": 6028
+      }
+    },
+    "git_sha": "e5ad9a1a80640584125b92883c3a6aba225fbbe0",
+    "kernel": "carasik/rhpr-yambda-last16-d4-window16-recent128"
+  },
+  "continuation": {
+    "epoch": 10,
+    "parent": {
+      "kernel": "carasik/rhpr-d4-window512-items-yambda",
+      "git_sha": "8dc8da8ac616e74bf94898e3eaf376c735723953",
+      "files": {
+        "run-manifest.json": {
+          "size_bytes": 5486,
+          "sha256": "37437d1d801468e7f37269f81fc3b0a81f2256de6cfb203c00d060a3835b28c8"
+        },
+        "suite-results.json": {
+          "size_bytes": 5188,
+          "sha256": "7726f6992bbda9be1cd544f5c7be67ee36cdd1cf1656e224bb28d926def89f65"
+        },
+        "trials/yambda_items2_101/training-curves.json": {
+          "size_bytes": 4262,
+          "sha256": "409ff1cec1a70d69d01ef307c9996a08b268052a11b89ddf74d3f3de59ce2dce"
+        },
+        "trials/yambda_items2_101/training-selection.json": {
+          "size_bytes": 932,
+          "sha256": "f13bfbcfa834153d3b19f9820cae66f8dcc3d5d255b01fbc3c2b4f96164c86d3"
+        },
+        "trials/yambda_items2_101/generator-best.pt": {
+          "size_bytes": 12590449,
+          "sha256": "a5922ff044ed52ffdf1a4f1d98a4a3cecc0cab17e64a9858aff14ae566f76890"
+        },
+        "trials/yambda_items2_101/generator-last.pt": {
+          "size_bytes": 37770151,
+          "sha256": "3a572c37c7dba1c8e0304924958bd4ab98c4c0f852ddb1b98cdd892085f8e1b9"
+        },
+        "trials/yambda_items2_202/training-curves.json": {
+          "size_bytes": 4247,
+          "sha256": "f64f373c321cdf01feb2c21449f9d1b8721182527028f887af5d2c8bc85cf67f"
+        },
+        "trials/yambda_items2_202/training-selection.json": {
+          "size_bytes": 934,
+          "sha256": "4023428f36492e939499c5af9517c484b0ebe0edf3f83f98c472a02a0bcc53dc"
+        },
+        "trials/yambda_items2_202/generator-best.pt": {
+          "size_bytes": 12590449,
+          "sha256": "5a6b6bbce483b4b1b50e00150d81dc27c88bcf1717826665cd39a6e76a0bfc17"
+        },
+        "trials/yambda_items2_202/generator-last.pt": {
+          "size_bytes": 37770279,
+          "sha256": "5bddb82f1c4ca977458daec4c8eaef57841861d3d162c471669eb3117228e272"
+        },
+        "trials/yambda_items4_101/training-curves.json": {
+          "size_bytes": 4276,
+          "sha256": "8b7f7d0055c361c3d5b34b03f2cae861cd94cc289c8dc69bc3dccb945fc24a7d"
+        },
+        "trials/yambda_items4_101/training-selection.json": {
+          "size_bytes": 937,
+          "sha256": "03dd91fac0246e5c5b16e8e2bc47e24c5411166ace3fb89e56730e14b3d61954"
+        },
+        "trials/yambda_items4_101/generator-best.pt": {
+          "size_bytes": 12590449,
+          "sha256": "62ccea173ef43f5cf50ab7eec44539b5824b3d34bd87b25f9777e0b429a39aa9"
+        },
+        "trials/yambda_items4_101/generator-last.pt": {
+          "size_bytes": 37770151,
+          "sha256": "c0928b1d68e02e54a10393abed62fe1f8ab9eefe032c4bced8cfb3b992fc4adc"
+        },
+        "trials/yambda_items4_202/training-curves.json": {
+          "size_bytes": 4278,
+          "sha256": "7dd8c1cfd99d1dada10c3bf40d8c4ab2b9f4e02b85b2012d7d4671afae6a32a6"
+        },
+        "trials/yambda_items4_202/training-selection.json": {
+          "size_bytes": 936,
+          "sha256": "8242283af339afd48870088e85f164abe0a994cf1a33cdb0b7729eb11655e130"
+        },
+        "trials/yambda_items4_202/generator-best.pt": {
+          "size_bytes": 12590449,
+          "sha256": "02bb53d7e8da4b8809b46a6e65a2fa7993547c3d042f9214c947d6b2c5868a9e"
+        },
+        "trials/yambda_items4_202/generator-last.pt": {
+          "size_bytes": 37770279,
+          "sha256": "fa78763a67371a04326aa8198059da630e8999151a576004b2d7becf5327cc3b"
+        },
+        "trials/yambda_items32_101/training-curves.json": {
+          "size_bytes": 4282,
+          "sha256": "a79016b755a6fff2dbbaaefdc7de1e9b8913da45f9366f4029348254e0fe49d9"
+        },
+        "trials/yambda_items32_101/training-selection.json": {
+          "size_bytes": 937,
+          "sha256": "e6e5eacc99b0904046cff845c5f6a0f461ef43c35baef081986a2e4286bea109"
+        },
+        "trials/yambda_items32_101/generator-best.pt": {
+          "size_bytes": 12590449,
+          "sha256": "8bc2190bbcbea437f19fd4c18bd1c211b30c788903261df2cee8ee2ffbc214df"
+        },
+        "trials/yambda_items32_101/generator-last.pt": {
+          "size_bytes": 37770151,
+          "sha256": "8d87ed868824a206f23a74b9e8ba5514ee9db03d046d1a4a13b9aa9e220cb757"
+        },
+        "trials/yambda_items32_202/training-curves.json": {
+          "size_bytes": 4284,
+          "sha256": "d9ea23519b33102c5b53f5c7a8d46d942d690ed20d5e9bfaf01d5e2feba7ac9e"
+        },
+        "trials/yambda_items32_202/training-selection.json": {
+          "size_bytes": 930,
+          "sha256": "3f309c9abccaf5aae9218508e09ecaf841e1c8c821a60f652ae6024212627955"
+        },
+        "trials/yambda_items32_202/generator-best.pt": {
+          "size_bytes": 12590449,
+          "sha256": "476ecbc212bd0ce2a8b3efa198f13ef3c68f28b5637db81ace5588d86ac95a94"
+        },
+        "trials/yambda_items32_202/generator-last.pt": {
+          "size_bytes": 37770279,
+          "sha256": "c25ba32ba85ceba8f45ac713deff02052564eb2a3a639899934a23b4f14eb8ea"
+        }
+      }
+    }
+  }
+}

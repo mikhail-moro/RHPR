@@ -151,7 +151,7 @@ def run_worker(plan, slot):
         try:
             if trial['dataset']!=cached:
                 cases,index,width=dataset_input(trial['dataset'],plan)
-                if config.get('item_window_sweep'):
+                if config.get('item_window_sweep') and not config.get('continuation'):
                     from rhpr.gr.d4_window512 import synthetic_batches, verify_backward
 
                     sample = index.sids[:4096]
@@ -188,7 +188,7 @@ def run(config, output):
     sweep = config.get('item_window_sweep')
     if sweep:
         dataset, item_windows = sweep['dataset'], sweep['item_windows']
-        if continuation or dataset not in ('yambda','kuai') or not item_windows or any(
+        if dataset not in ('yambda','kuai') or not item_windows or any(
                 n not in (2,4,8,16,32) for n in item_windows) or len(set(item_windows)) != len(item_windows):
             raise ValueError('Invalid item-window sweep')
         datasets = (dataset,)
