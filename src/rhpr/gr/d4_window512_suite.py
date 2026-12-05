@@ -5,6 +5,8 @@ from functools import partial
 import json
 from pathlib import Path
 from statistics import median
+import subprocess
+import sys
 import traceback
 from types import SimpleNamespace
 
@@ -191,9 +193,13 @@ def resolve_checkpoints(continuation, trials):
         for trial_id in spec['trial_ids']:
             if (trial_id not in requested or trial_id in checkpoints
                     or previous_trials.get(trial_id) != requested[trial_id]
-                    or previous['training']['max_epochs'] != epoch):
+                    or epoch > previous['training']['max_epochs']):
                 raise ValueError(f'The source epoch or attention route differs for {trial_id}')
             directory = root/'trials'/trial_id
+            if epoch != previous['training']['max_epochs']:
+                selection = json.loads((directory/'training-selection.json').read_text())
+                if selection['training_epochs'] != epoch or selection['stopping_reason'] != 'early_stopping':
+                    raise ValueError(f'The continuation must use the actual stopping epoch for {trial_id}')
             for name in ('generator-best.pt', 'generator-last.pt'):
                 path = directory/name
                 if not path.is_file() or path.stat().st_size < 1_000_000:
@@ -202,6 +208,36 @@ def resolve_checkpoints(continuation, trials):
     if checkpoints.keys() != requested.keys():
         raise ValueError('Every resumed trial must have exactly one checkpoint source')
     return checkpoints
+
+
+def run_latency_profile(plan):
+    import transformers
+    from rhpr.gr.d4_window512 import benchmark_inference
+    from rhpr.gr.ml1m_devices import check_worker
+
+    config = plan['config']
+    check_worker({'execution': {**config['execution'], 'worker_devices': ['cuda:0'], 'kaggle_gpu': 'T4'}},
+                 transformers.__version__)
+    torch.set_num_threads(1)
+    trial = config['trials'][0]
+    cases, index, width = dataset_input(trial['dataset'], plan)
+    model = build_full_decoder(index.sids, {**config['generator'], 'codebook_size': width}, trial['seed'], plan['source']).cuda()
+    path = Path(plan['checkpoints'][trial['id']]['directory'])/'generator-best.pt'
+    checkpoint = torch.load(path, map_location='cpu', weights_only=False)
+    if checkpoint['config']['attention_route'] != trial:
+        raise ValueError('Latency checkpoint does not match the registered attention route')
+    model.load_state_dict(checkpoint['model'])
+    report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, precision='fp32',
+                  history_tokens=512, beam_width=model.top_k_for_generation,
+                  checkpoint_trial=trial['id'], checkpoint_epoch=checkpoint['epoch'],
+                  timings=benchmark_inference(model, cases['validation'], index.sids, config['latency_profile']))
+    _write(Path(plan['output'])/'inference-latency.json', report)
+    for batch, phases in report['timings'].items():
+        for phase, routes in phases.items():
+            for route, metrics in routes.items():
+                _event('d4_inference_latency', batch_size=int(batch), stage=phase, route=route,
+                       gpu_p50_ms=metrics['gpu_p50_ms'], wall_p50_ms=metrics['wall_p50_ms'],
+                       wall_p95_ms=metrics['wall_p95_ms'])
 
 
 def run(config, output):
@@ -252,6 +288,12 @@ def run(config, output):
                           checkpoints=checkpoints,
                           assignments=assignments_for(config, devices_for(config))
                           if config['execution'].get('colab_gpu') else assignments(config,torch.cuda.device_count())))
+    if config.get('latency_profile'):
+        from rhpr.gr.study_parallel import worker_environment
+
+        subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.d4_window512_suite',
+                        '--plan', str(plan_path), '--profile-latency'],
+                       env=worker_environment(config, {'device': 'cuda:0'}), check=True)
     summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
     metrics = ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',
                'training_examples_per_epoch','optimizer_updates','amp_skipped_updates')
@@ -264,6 +306,12 @@ def run(config, output):
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--plan',type=Path,required=True)
-    parser.add_argument('--slot',type=int,required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--slot', type=int)
+    mode.add_argument('--profile-latency', action='store_true')
     args=parser.parse_args()
-    run_worker(json.loads(args.plan.read_text()),args.slot)
+    plan = json.loads(args.plan.read_text())
+    if args.profile_latency:
+        run_latency_profile(plan)
+    else:
+        run_worker(plan,args.slot)

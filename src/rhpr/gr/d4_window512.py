@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from rhpr.gr.experiment import _autocast, _event, _model_batch, _write
-from rhpr.gr.ml1m_full_decoder import build_full_decoder, generate_next
+from rhpr.gr.ml1m_full_decoder import build_full_decoder, embed_prefix, generate_next
 from rhpr.gr.yambda_blocked_prefill import HistoryPlan, prefill
 from rhpr.gr.yambda_dual_attention import clamp_fp16
 from rhpr.gr.yambda_prefill_finetune import sid_loss, target_states
@@ -59,6 +59,33 @@ def eval_prefill(model, tape, observed, *, window, tiled):
 
 def configure_prediction(model, window, tiled):
     model.generate = partial(generate_next, model, history_prefill=partial(eval_prefill, window=window, tiled=tiled))
+
+
+@torch.inference_mode()
+def benchmark_inference(model, examples, sids, settings):
+    from rhpr.gr.yambda_blocked_prefill import measure
+
+    device = next(model.parameters()).device
+    model.eval()
+    results = {}
+    for batch_size in settings['batch_sizes']:
+        batch = _model_batch(*(array[:batch_size] for array in examples), sids, device)
+        codes = batch['input_ids']
+        observed = batch['attention_mask_encoder']
+        users = batch['user_id']
+        tape, mask = embed_prefix(model, codes, observed, users)
+        prefills, beams = {}, {}
+        for window in settings['windows']:
+            route = f'w{window}' if window is not None else 'sa'
+            prefill_fn = partial(eval_prefill, window=window, tiled=window is not None)
+            prefills[route] = partial(prefill_fn, model, tape, mask)
+            beams[route] = partial(generate_next, model, observed, codes, users, history_prefill=prefill_fn)
+            ids, scores = beams[route]()
+            if ids.shape != (batch_size, model.top_k_for_generation, model.num_hierarchies) or not torch.isfinite(scores).all():
+                raise RuntimeError(f'Invalid beam output for {route} at batch size {batch_size}')
+        timings = (settings['iterations'], settings['warmup'])
+        results[str(batch_size)] = dict(prefill=measure(prefills, *timings), beam=measure(beams, *timings))
+    return results
 
 
 def relative_error(actual, reference):
