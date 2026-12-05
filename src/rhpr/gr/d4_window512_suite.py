@@ -85,11 +85,12 @@ def fit(trial, cases, index, width, plan, output):
     initial = state_digest(model.state_dict())
     model.cuda()
     configure_prediction(model,trial['window'],trial['tiled_eval'])
-    resume_from = Path(plan['checkpoint_parent']) / 'trials' / trial['id'] if plan.get('checkpoint_parent') else None
-    if resume_from is not None:
+    checkpoint = plan.get('checkpoints', {}).get(trial['id'])
+    resume_from = Path(checkpoint['directory']) if checkpoint else None
+    if checkpoint:
         source_curves = json.loads((resume_from/'training-curves.json').read_text())
         previous_validations = [row['epoch'] for row in source_curves if 'validation' in row]
-        resumed_from_epoch = config['continuation']['epoch']
+        resumed_from_epoch = checkpoint['epoch']
         if not previous_validations or previous_validations[-1] != resumed_from_epoch:
             raise ValueError('The source checkpoint must end at its registered validation epoch')
     selection = _train_generator(model,None,index,config,output,'cuda:0',
@@ -124,7 +125,7 @@ def fit(trial, cases, index, width, plan, output):
                 initialization_group=f"{trial['dataset']}_{trial['seed']}",initial_state_sha256=initial,
                 train_targets=len(cases['train'][2])*8,val_users=len(cases['validation'][1]),
                 warm_epoch_median_seconds=median(
-                    r['train_seconds'] for r in curves[config.get('continuation', {}).get('epoch', 1):]
+                    r['train_seconds'] for r in curves[checkpoint['epoch'] if checkpoint else 1:]
                 ),
                 **selection)
 
@@ -176,6 +177,33 @@ def run_worker(plan, slot):
         torch.cuda.empty_cache()
 
 
+def resolve_checkpoints(continuation, trials):
+    from rhpr.gr.pair_test import locate_parent
+
+    requested = {trial['id']: trial for trial in trials}
+    parents = continuation.get('parents', [{**continuation, 'trial_ids': list(requested)}])
+    checkpoints = {}
+    for spec in parents:
+        root = locate_parent(spec['parent'])
+        previous = json.loads((root/'run-manifest.json').read_text())['config']
+        previous_trials = {trial['id']: trial for trial in previous['trials']}
+        epoch = spec['epoch']
+        for trial_id in spec['trial_ids']:
+            if (trial_id not in requested or trial_id in checkpoints
+                    or previous_trials.get(trial_id) != requested[trial_id]
+                    or previous['training']['max_epochs'] != epoch):
+                raise ValueError(f'The source epoch or attention route differs for {trial_id}')
+            directory = root/'trials'/trial_id
+            for name in ('generator-best.pt', 'generator-last.pt'):
+                path = directory/name
+                if not path.is_file() or path.stat().st_size < 1_000_000:
+                    raise FileNotFoundError(f'Missing training state for {trial_id}: {name}')
+            checkpoints[trial_id] = dict(directory=str(directory), epoch=epoch)
+    if checkpoints.keys() != requested.keys():
+        raise ValueError('Every resumed trial must have exactly one checkpoint source')
+    return checkpoints
+
+
 def run(config, output):
     from rhpr.gr.ae_suite import assignments, launch_workers
     from rhpr.gr.ml1m_window_tiger import prepare_window_runtime
@@ -186,7 +214,12 @@ def run(config, output):
 
     continuation = config.get('continuation')
     sweep = config.get('item_window_sweep')
-    if sweep:
+    if continuation and 'parents' in continuation:
+        datasets = tuple(dict.fromkeys(trial['dataset'] for trial in config['trials']))
+        if not datasets or set(datasets) - {'yambda','kuai'}:
+            raise ValueError('Invalid attention continuation datasets')
+        expected = None
+    elif sweep:
         dataset, item_windows = sweep['dataset'], sweep['item_windows']
         if dataset not in ('yambda','kuai') or not item_windows or any(
                 n not in (2,4,8,16,32) for n in item_windows) or len(set(item_windows)) != len(item_windows):
@@ -194,39 +227,29 @@ def run(config, output):
         datasets = (dataset,)
         levels = 4 if dataset == 'yambda' else 8
         windows = tuple(n*levels for n in item_windows)
+        expected = {(dataset, seed, window) for seed in (101, 202) for window in windows}
     else:
         datasets = tuple(continuation.get('datasets', ('yambda','kuai'))) if continuation else ('yambda','kuai')
         if not datasets or len(set(datasets)) != len(datasets) or set(datasets) - {'yambda','kuai'}:
             raise ValueError('Invalid attention continuation datasets')
         windows = (None, 64) if continuation else (None, 32, 64)
+        expected = {(dataset, seed, window) for dataset in datasets for seed in (101, 202) for window in windows}
     yambda = locate_parent(config['yambda']) if 'yambda' in datasets else None
     kuai = None
     if 'kuai' in datasets:
         kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
         if file_sha256(kuai)!=config['kuai']['sha256']:
             raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
-    expected={(d,s,w) for d in datasets for s in (101,202) for w in windows}
-    if {(t['dataset'],t['seed'],t['window']) for t in config['trials']}!=expected or len(config['trials'])!=len(expected):
+    routes = {(t['dataset'], t['seed'], t['window']) for t in config['trials']}
+    if len(routes) != len(config['trials']) or (expected is not None and routes != expected):
         raise ValueError('Unexpected attention routes, seeds or datasets')
-    checkpoint_parent = locate_parent(continuation['parent']) if continuation else None
-    if checkpoint_parent:
-        previous = json.loads((checkpoint_parent/'run-manifest.json').read_text())['config']
-        trials = {trial['id']: trial for trial in previous['trials']}
-        if previous['training']['max_epochs'] != continuation['epoch'] or any(
-                trials.get(trial['id']) != trial for trial in config['trials']):
-            raise ValueError('The resumed attention route or source epoch differs from the original run')
-        for trial in config['trials']:
-            directory = checkpoint_parent/'trials'/trial['id']
-            for name in ('generator-best.pt', 'generator-last.pt'):
-                path = directory/name
-                if not path.is_file() or path.stat().st_size < 1_000_000:
-                    raise FileNotFoundError(f'Missing training state for {trial["id"]}: {name}')
+    checkpoints = resolve_checkpoints(continuation, config['trials']) if continuation else {}
     source=prepare_window_runtime(config,output)
     (output/'workers').mkdir()
     plan_path=output/'window512-quality-plan.json'
     _write(plan_path,dict(config=config,source=str(source),output=str(output),
                           yambda=str(yambda),kuai=str(kuai),
-                          checkpoint_parent=str(checkpoint_parent) if checkpoint_parent else None,
+                          checkpoints=checkpoints,
                           assignments=assignments_for(config, devices_for(config))
                           if config['execution'].get('colab_gpu') else assignments(config,torch.cuda.device_count())))
     summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')

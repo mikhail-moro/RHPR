@@ -1,0 +1,251 @@
+{
+  "backend_profile": "https://www.kaggle.com/code/carasik/rhpr-d4-window512-profile/versions/1",
+  "compare_initialization_by_shape": true,
+  "continuation": {
+    "parents": [
+      {
+        "epoch": 10,
+        "parent": {
+          "kernel": "carasik/rhpr-d4-window512-quality",
+          "git_sha": "530fc375c27c03f55771eccc32c46de3101d1d08",
+          "files": {
+            "run-manifest.json": {
+              "size_bytes": 7079,
+              "sha256": "afb9dc2d866face91783b9fc0c375ec35ca347774d3fa372fe44a1ce73b754c0"
+            },
+            "suite-results.json": {
+              "size_bytes": 10270,
+              "sha256": "04d19bd58d077b55d3e0a3b86e682046b86cbb0a9cfa33f9f1b2f0ea1f28e459"
+            },
+            "trials/kuai_w32_101/training-curves.json": {
+              "size_bytes": 4292,
+              "sha256": "e41d069b35fbddb05642291169178fbd5a630677a0c9ead19a7c74e0415bfd7b"
+            },
+            "trials/kuai_w32_101/training-selection.json": {
+              "size_bytes": 944,
+              "sha256": "65036edde0eb905b57136610d4afcb963e1c84b1a2d60c769a178b7196098a35"
+            },
+            "trials/kuai_w32_202/training-curves.json": {
+              "size_bytes": 4289,
+              "sha256": "8d91c67ca5a90a0469c88a7fd256530b6de7a0427026f0c2dd01dae96b16d0d0"
+            },
+            "trials/kuai_w32_202/training-selection.json": {
+              "size_bytes": 937,
+              "sha256": "19488c54795195be7073f731ff03be31913d42f3eab45273559b3df38dd1816e"
+            }
+          }
+        },
+        "trial_ids": [
+          "kuai_w32_101",
+          "kuai_w32_202"
+        ]
+      },
+      {
+        "epoch": 10,
+        "parent": {
+          "kernel": "carasik/rhpr-d4-window512-items-kuai",
+          "git_sha": "8dc8da8ac616e74bf94898e3eaf376c735723953",
+          "files": {
+            "run-manifest.json": {
+              "size_bytes": 4585,
+              "sha256": "d8d2f991072723ea88ace7045e8e7ff6a2992864c4f9619de8f60dcc2e8f832d"
+            },
+            "suite-results.json": {
+              "size_bytes": 5167,
+              "sha256": "3ab7fce0b15f9a4deb4d3a1fff6e25fcb331dad2b05af859d2770d11eb8ae68c"
+            },
+            "trials/kuai_items32_101/training-curves.json": {
+              "size_bytes": 4300,
+              "sha256": "05f997d07defb840b77498e59afe6cef90a3029b171843a2a5bc58fb2c7332fa"
+            },
+            "trials/kuai_items32_101/training-selection.json": {
+              "size_bytes": 941,
+              "sha256": "88528a17cd66369f758d88fcf2184da48c1018300f1b8a7b1aad5f36a0915864"
+            },
+            "trials/kuai_items32_202/training-curves.json": {
+              "size_bytes": 4290,
+              "sha256": "1ab782462a0979d32ae3daf3412e4cfee2f3032ec58c4225a25eace42e15d2dc"
+            },
+            "trials/kuai_items32_202/training-selection.json": {
+              "size_bytes": 939,
+              "sha256": "52828f7bc9b2c4b65d7f7151fb7548caa29e3c0a8185dc30d520f7b15652ec6d"
+            }
+          }
+        },
+        "trial_ids": [
+          "kuai_items32_101",
+          "kuai_items32_202"
+        ]
+      },
+      {
+        "epoch": 40,
+        "parent": {
+          "kernel": "carasik/rhpr-d4-window512-items-kuai-plateau",
+          "git_sha": "161650c75f1e394cd1438971789446f8d4d2ce36",
+          "files": {
+            "run-manifest.json": {
+              "size_bytes": 7990,
+              "sha256": "6ffc6e840232edddb1be61f004f0f27de27af25d397beb95949880de8522699d"
+            },
+            "suite-results.json": {
+              "size_bytes": 4719,
+              "sha256": "f42e1cc59c1622f069d5f58f9898969af2cbbd571f8bda74a347bf67704c5287"
+            },
+            "trials/kuai_items16_202/training-curves.json": {
+              "size_bytes": 18198,
+              "sha256": "0c0464b0c637bccd1a5ccc91c71165900ebae6667145076911217793e9ef6a21"
+            },
+            "trials/kuai_items16_202/training-selection.json": {
+              "size_bytes": 1106,
+              "sha256": "2ed54e10a3809ddd529bda4d62722bfe6705d2565860de405251fa9f88d8e6d4"
+            }
+          }
+        },
+        "trial_ids": [
+          "kuai_items16_202"
+        ]
+      }
+    ]
+  },
+  "execution": {
+    "cpu_threads_per_worker": 1,
+    "worker_devices": [
+      "cuda:0",
+      "cuda:1"
+    ]
+  },
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 512,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 12,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime",
+      "carasik/rhpr-kuairecv2-long-view-window512"
+    ],
+    "kernel_sources": [
+      "carasik/rhpr-d4-window512-quality",
+      "carasik/rhpr-d4-window512-items-kuai",
+      "carasik/rhpr-d4-window512-items-kuai-plateau"
+    ],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "kind": "gr_d4_window512_quality",
+  "kuai": {
+    "catalogue_items": 2783638,
+    "codebook_size": 512,
+    "path": "/kaggle/input/datasets/carasik/rhpr-kuairecv2-long-view-window512",
+    "sha256": "84239da72a26a9ff64dedbf3a4aab4237e33d2aeb87e9c8a8c382c41374fcd1a",
+    "source_revision": "3ee6b54390b6356c4f98e0d55c7e09b08edaafd1",
+    "users": 18442
+  },
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "name": "d4-window512-kuai-finish-grid",
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "include_prefixes": [
+      "grid-source.bin",
+      "wheels/"
+    ],
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-d4-window512-kuai-finish-grid"
+  },
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "seed": 101,
+  "training": {
+    "amp": true,
+    "batch_size": 64,
+    "cpu_threads": 1,
+    "device": "cuda",
+    "evaluation_batch_size": 16,
+    "evaluation_precision": "fp32",
+    "grad_clip_norm": 1.0,
+    "learning_rate": 0.003,
+    "max_epochs": 60,
+    "max_seconds": 19500,
+    "min_epochs": 20,
+    "patience": 2,
+    "patience_epochs": 10,
+    "physical_batch_size": 16,
+    "precision": "fp16",
+    "scheduler": {
+      "kind": "warmup_cosine",
+      "min_lr": 0.001,
+      "total_epochs": 30,
+      "warmup_epochs": 2
+    },
+    "targets_per_row": 8,
+    "validate_first_epoch": false,
+    "validation_interval": 5,
+    "weight_decay": 0.0001
+  },
+  "trials": [
+    {
+      "dataset": "kuai",
+      "id": "kuai_w32_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 32
+    },
+    {
+      "dataset": "kuai",
+      "id": "kuai_items32_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 256
+    },
+    {
+      "dataset": "kuai",
+      "id": "kuai_w32_202",
+      "seed": 202,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 32
+    },
+    {
+      "dataset": "kuai",
+      "id": "kuai_items32_202",
+      "seed": 202,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 256
+    },
+    {
+      "dataset": "kuai",
+      "id": "kuai_items16_202",
+      "seed": 202,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 128
+    }
+  ]
+}
