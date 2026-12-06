@@ -107,7 +107,7 @@ class FullHistoryDecoderTest(unittest.TestCase):
         import numpy as np
         import torch
 
-        from rhpr.gr.d4_window512 import eval_prefill, synthetic_catalogue
+        from rhpr.gr.d4_window512 import eval_prefill, generate_without_cache, synthetic_catalogue
         from rhpr.gr.experiment import _model_batch
         from rhpr.gr.ml1m_full_decoder import build_full_decoder, generate_next
 
@@ -128,6 +128,9 @@ class FullHistoryDecoderTest(unittest.TestCase):
                     ids, scores = generate_next(model, *args, history_prefill=prefill, shared_beam_cache=True)
                     torch.testing.assert_close(ids, expected_ids, rtol=0, atol=0)
                     torch.testing.assert_close(scores, expected_scores, rtol=1e-4, atol=0)
+                    uncached_ids, uncached_scores = generate_without_cache(model, *args, window=window)
+                    torch.testing.assert_close(uncached_ids, expected_ids, rtol=0, atol=0)
+                    torch.testing.assert_close(uncached_scores, expected_scores, rtol=1e-4, atol=0)
 
     def test_shared_beam_cache_reorders_only_suffix_with_duplicate_parents(self):
         from types import SimpleNamespace

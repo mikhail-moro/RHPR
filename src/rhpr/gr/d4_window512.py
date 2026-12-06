@@ -2,6 +2,7 @@
 from functools import partial
 import json
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 from time import perf_counter
@@ -74,6 +75,67 @@ def with_peak_memory(calls, timings, device):
     return timings
 
 
+def generate_without_cache(model, observed, codes, users, *, window):
+    """Recompute every surviving beam with the same logical attention mask."""
+    tape, mask = embed_prefix(model, codes, observed, users)
+    batch_size, history_length, _ = tape.shape
+    beam = model.top_k_for_generation
+    first_readout = history_length - 1
+    embedding = model.get_embedding_table('decoder')
+    ids = scores = None
+    for level, head in enumerate(model.decoder.decoder_mlp):
+        if level:
+            if level == 1:
+                tape = tape.repeat_interleave(beam, dim=0)
+                mask = mask.repeat_interleave(beam, dim=0)
+            level_offsets = torch.arange(level, device=codes.device) * model.num_embeddings_per_hierarchy
+            suffix = embedding(ids.reshape(batch_size * beam, level) + level_offsets)
+            inputs = torch.cat((tape, suffix), dim=1)
+            observed = torch.nn.functional.pad(mask, (0, level), value=1)
+        else:
+            inputs, observed = tape, mask
+        route = observed
+        if window is not None:
+            positions = torch.arange(inputs.shape[1], device=codes.device)
+            lag = positions[:, None] - positions
+            allowed = (lag >= 0) & ((lag < window) | (positions[:, None] >= first_readout))
+            route = allowed & observed[:, None, None, :].bool()
+        hidden = model.decoder(sequence_embedding=inputs, attention_mask=route, encoder_output=None,
+                               encoder_attention_mask=None, use_cache=False, past_key_values=None)
+        ids, scores, _ = model._beam_search_one_step(head(hidden[:, -1]), ids, scores, None, level, batch_size)
+    return ids, scores
+
+
+def profile_reorders(call, repeats, *, shared):
+    expand_ms, selection_ms = [], []
+    for _ in range(repeats):
+        events = []
+
+        def probe(reorder):
+            def timed(indices):
+                begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                begin.record()
+                reorder(indices)
+                end.record()
+                events.append((begin, end))
+            return timed
+
+        call(reorder_probe=probe)
+        torch.cuda.synchronize()
+        durations = [begin.elapsed_time(end) for begin, end in events]
+        expand_ms.append(0.0 if shared else durations.pop(0))
+        selection_ms.append(sum(durations))
+    return dict(expand_gpu_p50_ms=median(expand_ms), reorder_gpu_p50_ms=median(selection_ms))
+
+
+def assert_beam_parity(actual, expected, route, batch_size):
+    try:
+        torch.testing.assert_close(actual[0], expected[0], rtol=0, atol=0)
+        torch.testing.assert_close(actual[1], expected[1], rtol=1e-4, atol=0)
+    except AssertionError as error:
+        raise RuntimeError(f'{route} changed the output at batch size {batch_size}') from error
+
+
 @torch.inference_mode()
 def benchmark_inference(model, examples, sids, settings):
     from rhpr.gr.yambda_blocked_prefill import measure
@@ -88,6 +150,7 @@ def benchmark_inference(model, examples, sids, settings):
         users = batch['user_id']
         tape, mask = embed_prefix(model, codes, observed, users)
         prefills, beams = {}, {}
+        uncached = batch_size in settings.get('uncached_batch_sizes', [])
         for window in settings['windows']:
             route = f'w{window}' if window is not None else 'sa'
             prefill_fn = partial(eval_prefill, window=window, tiled=window is not None)
@@ -98,17 +161,21 @@ def benchmark_inference(model, examples, sids, settings):
                 raise RuntimeError(f'Invalid beam output for {route} at batch size {batch_size}')
             shared_route = f'{route}_shared'
             beams[shared_route] = partial(beams[route], shared_beam_cache=True)
-            shared_ids, shared_scores = beams[shared_route]()
-            try:
-                torch.testing.assert_close(shared_ids, ids, rtol=0, atol=0)
-                torch.testing.assert_close(shared_scores, scores, rtol=1e-4, atol=0)
-            except AssertionError as error:
-                raise RuntimeError(f'Shared cache changed the output for {route} at batch size {batch_size}') from error
+            assert_beam_parity(beams[shared_route](), (ids, scores), shared_route, batch_size)
+            if uncached:
+                uncached_route = f'{route}_uncached'
+                beams[uncached_route] = partial(generate_without_cache, model, observed, codes, users, window=window)
+                assert_beam_parity(beams[uncached_route](), (ids, scores), uncached_route, batch_size)
         timings = (settings['iterations'], settings['warmup'])
         results[str(batch_size)] = {
             stage: with_peak_memory(calls, measure(calls, *timings), device)
             for stage, calls in (('prefill', prefills), ('beam', beams))
         }
+        if repeats := settings.get('reorder_iterations', 0):
+            for name, call in beams.items():
+                if not name.endswith('_uncached'):
+                    results[str(batch_size)]['beam'][name].update(
+                        profile_reorders(call, repeats, shared=name.endswith('_shared')))
     return results
 
 

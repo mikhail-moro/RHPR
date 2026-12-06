@@ -226,11 +226,15 @@ def run_latency_profile(plan):
     checkpoint = torch.load(path, map_location='cpu', weights_only=False)
     if checkpoint['config']['attention_route'] != trial:
         raise ValueError('Latency checkpoint does not match the registered attention route')
+    profile = config['latency_profile']
+    if checkpoint['epoch'] != profile.get('checkpoint_epoch', checkpoint['epoch']):
+        raise ValueError('Latency checkpoint does not match the registered best epoch')
     model.load_state_dict(checkpoint['model'])
     report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, precision='fp32',
                   history_tokens=512, beam_width=model.top_k_for_generation,
                   checkpoint_trial=trial['id'], checkpoint_epoch=checkpoint['epoch'],
-                  timings=benchmark_inference(model, cases['validation'], index.sids, config['latency_profile']))
+                  uncached_batch_sizes=profile.get('uncached_batch_sizes', []),
+                  timings=benchmark_inference(model, cases['validation'], index.sids, profile))
     _write(Path(plan['output'])/'inference-latency.json', report)
     for batch, phases in report['timings'].items():
         for phase, routes in phases.items():
@@ -238,7 +242,8 @@ def run_latency_profile(plan):
                 _event('d4_inference_latency', batch_size=int(batch), stage=phase, route=route,
                        gpu_p50_ms=metrics['gpu_p50_ms'], wall_p50_ms=metrics['wall_p50_ms'],
                        wall_p95_ms=metrics['wall_p95_ms'], peak_allocated_bytes=metrics['peak_allocated_bytes'],
-                       extra_peak_bytes=metrics['extra_peak_bytes'])
+                       extra_peak_bytes=metrics['extra_peak_bytes'],
+                       **{name: metrics[name] for name in ('expand_gpu_p50_ms', 'reorder_gpu_p50_ms') if name in metrics})
 
 
 def run(config, output):
@@ -305,7 +310,8 @@ def run(config, output):
                     for batch, stages in report['timings'].items()
                     for stage, routes in stages.items()
                     for route, values in routes.items()
-                    for metric in ('wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes')}
+                    for metric in ('wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes',
+                                   'expand_gpu_p50_ms', 'reorder_gpu_p50_ms') if metric in values}
     (output/'workers').mkdir()
     summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
     metrics = ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',

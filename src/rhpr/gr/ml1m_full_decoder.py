@@ -63,7 +63,7 @@ def full_decoder_loss(model, batch, mask_builder=None):
 
 
 def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, history_prefill=None,
-                  item_history_cache=None, generation_readout=None, *, shared_beam_cache=False):
+                  item_history_cache=None, generation_readout=None, *, shared_beam_cache=False, reorder_probe=None):
     import torch
 
     if shared_beam_cache and (model.training or torch.is_grad_enabled() or mask_builder is not None
@@ -93,7 +93,9 @@ def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, 
         from rhpr.gr.shared_beam_cache import SharedBeamCache
 
         cache = SharedBeamCache(cache, mask, beam, model.num_hierarchies - 1)
-    else:
+    if reorder_probe is not None:
+        cache.reorder_cache = reorder_probe(cache.reorder_cache)
+    if not shared_beam_cache:
         cache.reorder_cache(torch.arange(batch_size, device=input_ids.device).repeat_interleave(beam))
         mask = mask.repeat_interleave(beam, dim=0)
     embedding = model.get_embedding_table('decoder')
