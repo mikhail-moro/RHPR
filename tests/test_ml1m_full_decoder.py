@@ -40,7 +40,7 @@ class FullHistoryDecoderTest(unittest.TestCase):
         self.addCleanup(torch.set_num_threads, threads)
         source = os.environ['RHPR_GRID_SOURCE']
         cfg = dict(codebook_size=4, beam_width=3, d_model=16, d_ff=32, num_heads=2, d_kv=8,
-                   encoder_layers=1, decoder_layers=1, num_user_bins=8, dropout=0.0, attn_implementation='sdpa')
+                   encoder_layers=1, decoder_layers=2, num_user_bins=8, dropout=0.0, attn_implementation='sdpa')
         sids = np.array(list(np.ndindex(4, 4, 4, 4)), dtype=np.int64)
         histories = np.array([[1, 2, 3, 12], [-1, -1, 15, 16], [-1, -1, -1, -1]])
         targets = np.arange(32, 56, dtype=np.int64).reshape(3, 8)
@@ -153,3 +153,35 @@ class FullHistoryDecoderTest(unittest.TestCase):
         torch.testing.assert_close(value[..., :4, :], prefix + 100)
         torch.testing.assert_close(key[..., 4:10, :], expected.flatten(2, 3))
         torch.testing.assert_close(value[..., 4:10, :], expected.flatten(2, 3) + 100)
+
+    def test_sid_window_and_causal_conv_preserve_history_boundary(self):
+        from functools import partial
+
+        import torch
+
+        from rhpr.gr.d4_window512 import enable_history_conv, eval_prefill, history_cache, train_loss
+        from rhpr.gr.ml1m_full_decoder import embed_prefix, generate_next
+
+        model, batch = self.model, self.batch
+        args = [batch[key] for key in ('attention_mask_encoder', 'input_ids', 'user_id')]
+        tape, observed = embed_prefix(model, args[1], args[0], args[2])
+        enable_history_conv(model, 8)
+        changed = tape.clone()
+        changed[:, -1] += 5
+        for method in ('sid', 'conv'):
+            with self.subTest(method=method):
+                settings = dict(window=8, tiled=method == 'sid', method=method)
+                cache = history_cache(model, tape, observed, **settings)
+                updated = history_cache(model, changed, observed, **settings)
+                for layer, other in zip(cache.layers, updated.layers, strict=True):
+                    torch.testing.assert_close(layer.keys[..., :-1, :], other.keys[..., :-1, :])
+                    torch.testing.assert_close(layer.values[..., :-1, :], other.values[..., :-1, :])
+                with torch.inference_mode():
+                    ids, scores = generate_next(model, *args, history_prefill=partial(eval_prefill, **settings))
+                    self.assertEqual(ids.shape, (3, 3, 4))
+                    self.assertTrue(torch.isfinite(scores).all())
+        loss = train_loss(model, batch, window=8, tiled=False, method='conv')
+        loss.backward()
+        grad = model.decoder.decoder.block[0].history_conv.weight.grad
+        self.assertTrue(torch.isfinite(grad).all())
+        self.assertGreater(grad.abs().sum().item(), 0)

@@ -17,13 +17,22 @@ from rhpr.gr.yambda_dual_attention import clamp_fp16
 from rhpr.gr.yambda_prefill_finetune import sid_loss, target_states
 
 
-def history_cache(model, tape, observed, *, window, tiled):
+def enable_history_conv(model, window):
+    for block in model.decoder.decoder.block[:-1]:
+        attention = block.layer[0].SelfAttention
+        channels = attention.n_heads * attention.key_value_proj_dim
+        block.history_conv = torch.nn.Conv1d(channels, channels, window, groups=channels, bias=False)
+        torch.nn.init.constant_(block.history_conv.weight, 1 / window)
+
+
+def history_cache(model, tape, observed, *, window, tiled, method='token'):
     from transformers.cache_utils import DynamicCache
 
     stack = model.decoder.decoder
     attention = stack.block[0].layer[0].SelfAttention
-    plan = HistoryPlan(observed, attention, 'token' if window else 'dense', window or 64,
-                       64 if tiled else None, sid_width=model.num_hierarchies)
+    if method != 'conv':
+        plan = HistoryPlan(observed, attention, method if window else 'dense', window or 64,
+                           64 if tiled else None, sid_width=model.num_hierarchies)
     cache = DynamicCache(config=stack.config)
     states = stack.dropout(tape)
     for k, block in enumerate(stack.block):
@@ -31,36 +40,51 @@ def history_cache(model, tape, observed, *, window, tiled):
         attention = layer.SelfAttention
         normalized = layer.layer_norm(states)
         shape = (*normalized.shape[:2], attention.n_heads, attention.key_value_proj_dim)
-        query, key, value = (linear(normalized).view(shape).transpose(1, 2)
-                             for linear in (attention.q, attention.k, attention.v))
-        if k == 0:
-            dropout = attention.dropout if model.training else 0.0
-            attend = plan.bind('efficient' if tiled and tape.is_cuda else 'sdpa',
-                               dropout=dropout, dtype=query.dtype)
+        key = attention.k(normalized).view(shape).transpose(1, 2)
+        values = attention.v(normalized)
+        value = values.view(shape).transpose(1, 2)
         cache.update(key, value, k)
-        output = attend(query, key, value, scale=attention.scaling)
-        delta = attention.o(output.transpose(1, 2).reshape(*states.shape[:2], -1))
+        # No later cached layer consumes the final history states.
+        if k == len(stack.block) - 1 and (method == 'conv' or not model.training):
+            break
+        if method == 'conv':
+            source = (values * observed.bool().unsqueeze(-1)).transpose(1, 2)
+            mixed = block.history_conv(torch.nn.functional.pad(source, (window - 1, 0))).transpose(1, 2)
+        else:
+            query = attention.q(normalized).view(shape).transpose(1, 2)
+            if k == 0:
+                dropout = attention.dropout if model.training else 0.0
+                attend = plan.bind('efficient' if tiled and tape.is_cuda else 'sdpa',
+                                   dropout=dropout, dtype=query.dtype)
+            output = attend(query, key, value, scale=attention.scaling)
+            mixed = output.transpose(1, 2).reshape(*states.shape[:2], -1)
+        delta = attention.o(mixed)
         states = clamp_fp16(states + layer.dropout(delta))
         states = clamp_fp16(block.layer[-1](states))
     return cache
 
 
-def train_loss(model, batch, *, window, tiled):
-    cache = partial(history_cache, window=window, tiled=tiled)
+def train_loss(model, batch, *, window, tiled, method='token'):
+    cache = partial(history_cache, window=window, tiled=tiled, method=method)
     states = target_states(model, batch, window_items=0, same_level=False, history_cache=cache)
     return sid_loss(model, states, batch['future_ids'])
 
 
-def eval_prefill(model, tape, observed, *, window, tiled):
+def eval_prefill(model, tape, observed, *, window, tiled, method='token', cache_only=False):
+    if cache_only or method == 'conv':
+        cache = history_cache(model, tape[:, :-1], observed[:, :-1], window=window, tiled=tiled, method=method)
+        return model.decoder(sequence_embedding=tape[:, -1:], attention_mask=observed,
+                             encoder_output=None, encoder_attention_mask=None,
+                             use_cache=True, past_key_values=cache)
     attention = model.decoder.decoder.block[0].layer[0].SelfAttention
-    plan = HistoryPlan(observed[:, :-1], attention, 'token' if window else 'dense', window or 64,
+    plan = HistoryPlan(observed[:, :-1], attention, method if window else 'dense', window or 64,
                        64 if tiled else None, sid_width=model.num_hierarchies)
     return prefill(model, tape, observed, plan, 'efficient' if tiled and tape.is_cuda else 'sdpa')
 
 
-def configure_prediction(model, window, tiled, *, shared_beam_cache=False):
+def configure_prediction(model, window, tiled, *, shared_beam_cache=False, method='token'):
     model.generate = partial(generate_next, model, shared_beam_cache=shared_beam_cache,
-                             history_prefill=partial(eval_prefill, window=window, tiled=tiled))
+                             history_prefill=partial(eval_prefill, window=window, tiled=tiled, method=method))
 
 
 def with_peak_memory(calls, timings, device):

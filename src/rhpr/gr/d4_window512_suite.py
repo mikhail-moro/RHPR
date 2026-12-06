@@ -13,10 +13,10 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from rhpr.gr.d4_window512 import configure_prediction, train_loss
+from rhpr.gr.d4_window512 import configure_prediction, enable_history_conv, eval_prefill, train_loss, with_peak_memory
 from rhpr.gr.data import file_sha256
 from rhpr.gr.experiment import _evaluate, _event, _train_generator, _write
-from rhpr.gr.ml1m_full_decoder import build_full_decoder
+from rhpr.gr.ml1m_full_decoder import build_full_decoder, embed_prefix
 from rhpr.gr.study_parallel import atomic_json
 
 SPLIT_NAMES = ('train', 'validation', 'test')
@@ -85,8 +85,12 @@ def fit(trial, cases, index, width, plan, output):
     config['attention_route'] = trial
     model = build_full_decoder(index.sids, config['generator'], trial['seed'], plan['source'])
     initial = state_digest(model.state_dict())
+    method = trial.get('method', 'token')
+    if method == 'conv':
+        with torch.random.fork_rng(devices=[]):
+            enable_history_conv(model, trial['window'])
     model.cuda()
-    configure_prediction(model,trial['window'],trial['tiled_eval'])
+    configure_prediction(model, trial['window'], trial['tiled_eval'], method=method)
     checkpoint = plan.get('checkpoints', {}).get(trial['id'])
     resume_from = Path(checkpoint['directory']) if checkpoint else None
     if checkpoint:
@@ -98,13 +102,19 @@ def fit(trial, cases, index, width, plan, output):
     selection = _train_generator(model,None,index,config,output,'cuda:0',
                                  example_builder=lambda _, unused, split: cases[split],
                                  resume_from=resume_from,
-                                 loss_fn=partial(train_loss,window=trial['window'],tiled=trial['tiled_train']))
+                                 loss_fn=partial(train_loss, window=trial['window'], tiled=trial['tiled_train'], method=method))
     curves = json.loads((output/'training-curves.json').read_text())
-    if resume_from is None:
+    training = config['training']
+    if config.get('method_grid'):
+        expected = list(range(training['validation_interval'], training['max_epochs'] + 1,
+                              training['validation_interval']))
+        if (selection['training_epochs'] != training['max_epochs']
+                or [row['epoch'] for row in curves if 'validation' in row] != expected):
+            raise RuntimeError('The method grid did not follow its registered validation schedule')
+    elif resume_from is None:
         if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
             raise RuntimeError('Expected exactly ten full epochs and one quality validation')
     else:
-        training = config['training']
         last = selection['training_epochs']
         validation_epochs = [row['epoch'] for row in curves if 'validation' in row]
         interval = training['validation_interval']
@@ -114,6 +124,7 @@ def fit(trial, cases, index, width, plan, output):
                 or selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
                 or validation_epochs != expected_validation or validation_epochs[-1] != last):
             raise RuntimeError('The plateau continuation did not follow its registered epoch and validation schedule')
+    if resume_from is not None or config.get('method_grid'):
         test, ids, scores = _evaluate(
             model, cases['test'], index, training['evaluation_batch_size'], 'cuda:0',
             precision=training['evaluation_precision'],
@@ -124,6 +135,8 @@ def fit(trial, cases, index, width, plan, output):
         selection.update(test_ndcg10=test['ndcg@10'],test_recall10=test['recall@10'],
                          test_seconds=test['seconds'])
     return dict(seed=trial['seed'],dataset=trial['dataset'],window=trial['window'],
+                method=method,
+                parameters=sum(parameter.numel() for parameter in model.parameters()),
                 initialization_group=f"{trial['dataset']}_{trial['seed']}",initial_state_sha256=initial,
                 train_targets=len(cases['train'][2])*8,val_users=len(cases['validation'][1]),
                 warm_epoch_median_seconds=median(
@@ -246,6 +259,55 @@ def run_latency_profile(plan):
                        **{name: metrics[name] for name in ('expand_gpu_p50_ms', 'reorder_gpu_p50_ms') if name in metrics})
 
 
+@torch.inference_mode()
+def run_method_profile(plan):
+    import transformers
+    from rhpr.gr.ml1m_devices import check_worker
+    from rhpr.gr.yambda_blocked_prefill import measure
+
+    check_worker({'execution': {'worker_devices': ['cuda:0'], 'kaggle_gpu': 'T4'}}, transformers.__version__)
+    torch.set_num_threads(1)
+    config = plan['config']
+    spec, output = config['method_grid'], Path(plan['output'])
+    window = spec['window_tokens']
+    report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, precision='fp32',
+                  history_tokens=512, window_tokens=window, datasets={})
+    for dataset in ('yambda', 'kuai'):
+        cases, index, width = dataset_input(dataset, plan)
+        models, checkpoints = {}, {}
+        for method in ('sid', 'conv'):
+            trial = next(t for t in config['trials'] if t['dataset'] == dataset
+                         and t['method'] == method and t['seed'] == config['seed'])
+            model = build_full_decoder(index.sids, {**config['generator'], 'codebook_size': width},
+                                       trial['seed'], plan['source'])
+            if method == 'conv':
+                enable_history_conv(model, window)
+            path = output/'trials'/trial['id']/'generator-best.pt'
+            checkpoint = torch.load(path, map_location='cpu', weights_only=False)
+            if checkpoint['config']['attention_route'] != trial:
+                raise ValueError(f'Prefill checkpoint does not match {trial["id"]}')
+            model.load_state_dict(checkpoint['model'])
+            models[method] = model.cuda().eval()
+            checkpoints[method] = dict(trial=trial['id'], epoch=checkpoint['epoch'])
+        timings = {}
+        for batch_size in spec['batch_sizes']:
+            batch = _model_batch(*(a[:batch_size] for a in cases['validation']), index.sids, 'cuda:0')
+            inputs = [batch[key] for key in ('input_ids', 'attention_mask_encoder', 'user_id')]
+            sid_tape, sid_mask = embed_prefix(models['sid'], *inputs)
+            conv_tape, conv_mask = embed_prefix(models['conv'], *inputs)
+            prefill = partial(eval_prefill, cache_only=True)
+            calls = {
+                'sa': partial(prefill, models['sid'], sid_tape, sid_mask, window=None, tiled=False),
+                'swa': partial(prefill, models['sid'], sid_tape, sid_mask, window=window, tiled=True),
+                'sid': partial(prefill, models['sid'], sid_tape, sid_mask, window=window, tiled=True, method='sid'),
+                'conv': partial(prefill, models['conv'], conv_tape, conv_mask, window=window, tiled=False, method='conv'),
+            }
+            results = measure(calls, spec['iterations'], spec['warmup'])
+            timings[str(batch_size)] = with_peak_memory(calls, results, 'cuda:0')
+        report['datasets'][dataset] = dict(checkpoints=checkpoints, timings=timings)
+    _write(output/'method-prefill.json', report)
+
+
 def run(config, output):
     from rhpr.gr.ae_suite import assignments, launch_workers
     from rhpr.gr.ml1m_window_tiger import prepare_window_runtime
@@ -256,7 +318,15 @@ def run(config, output):
 
     continuation = config.get('continuation')
     sweep = config.get('item_window_sweep')
-    if continuation and 'parents' in continuation:
+    methods = config.get('method_grid')
+    if methods:
+        datasets = ('yambda', 'kuai')
+        window = methods['window_tokens']
+        expected = {(dataset, seed, window, method) for dataset in datasets
+                    for seed in (101, 202) for method in ('sid', 'conv')}
+        if window < 8 or window % 8:
+            raise ValueError('The shared window must contain a whole number of SIDs in both datasets')
+    elif continuation and 'parents' in continuation:
         datasets = tuple(dict.fromkeys(trial['dataset'] for trial in config['trials']))
         if not datasets or set(datasets) - {'yambda','kuai'}:
             raise ValueError('Invalid attention continuation datasets')
@@ -282,7 +352,8 @@ def run(config, output):
         kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
         if file_sha256(kuai)!=config['kuai']['sha256']:
             raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
-    routes = {(t['dataset'], t['seed'], t['window']) for t in config['trials']}
+    routes = {(t['dataset'], t['seed'], t['window'], t['method']) if methods
+              else (t['dataset'], t['seed'], t['window']) for t in config['trials']}
     if len(routes) != len(config['trials']) or (expected is not None and routes != expected):
         raise ValueError('Unexpected attention routes, seeds or datasets')
     checkpoints = resolve_checkpoints(continuation, config['trials']) if continuation else {}
@@ -314,12 +385,28 @@ def run(config, output):
                                    'expand_gpu_p50_ms', 'reorder_gpu_p50_ms') if metric in values}
     (output/'workers').mkdir()
     summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
+    if methods:
+        from rhpr.gr.study_parallel import worker_environment
+
+        subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.d4_window512_suite',
+                        '--plan', str(plan_path), '--profile-methods'],
+                       env=worker_environment(config, {'device': 'cuda:0'}), check=True)
     metrics = ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',
                'training_examples_per_epoch','optimizer_updates','amp_skipped_updates')
     if continuation:
         metrics += ('test_ndcg10','test_recall10','test_seconds','best_epoch','training_epochs',
                     'stopping_reason','continuation_optimizer_training_seconds')
-    return {f'{name}_{metric}':row[metric] for name,row in summary['results'].items() for metric in metrics}
+    elif methods:
+        metrics += ('test_ndcg10', 'test_recall10', 'best_epoch', 'training_epochs', 'parameters')
+    results = {f'{name}_{metric}': row[metric] for name, row in summary['results'].items() for metric in metrics}
+    if methods:
+        profile = json.loads((output/'method-prefill.json').read_text())
+        results.update({f'{dataset}_b{batch}_{method}_prefill_{metric}': row[metric]
+                        for dataset, entry in profile['datasets'].items()
+                        for batch, routes in entry['timings'].items()
+                        for method, row in routes.items()
+                        for metric in ('gpu_p50_ms', 'wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes')})
+    return results
 
 
 if __name__ == '__main__':
@@ -328,9 +415,12 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--slot', type=int)
     mode.add_argument('--profile-latency', action='store_true')
+    mode.add_argument('--profile-methods', action='store_true')
     args=parser.parse_args()
     plan = json.loads(args.plan.read_text())
     if args.profile_latency:
         run_latency_profile(plan)
+    elif args.profile_methods:
+        run_method_profile(plan)
     else:
         run_worker(plan,args.slot)
