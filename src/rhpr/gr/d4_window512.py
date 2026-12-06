@@ -57,8 +57,21 @@ def eval_prefill(model, tape, observed, *, window, tiled):
     return prefill(model, tape, observed, plan, 'efficient' if tiled and tape.is_cuda else 'sdpa')
 
 
-def configure_prediction(model, window, tiled):
-    model.generate = partial(generate_next, model, history_prefill=partial(eval_prefill, window=window, tiled=tiled))
+def configure_prediction(model, window, tiled, *, shared_beam_cache=False):
+    model.generate = partial(generate_next, model, shared_beam_cache=shared_beam_cache,
+                             history_prefill=partial(eval_prefill, window=window, tiled=tiled))
+
+
+def with_peak_memory(calls, timings, device):
+    for name, call in calls.items():
+        torch.cuda.synchronize(device)
+        baseline = torch.cuda.memory_allocated(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        call()
+        torch.cuda.synchronize(device)
+        peak = torch.cuda.max_memory_allocated(device)
+        timings[name].update(peak_allocated_bytes=peak, extra_peak_bytes=peak - baseline)
+    return timings
 
 
 @torch.inference_mode()
@@ -83,8 +96,19 @@ def benchmark_inference(model, examples, sids, settings):
             ids, scores = beams[route]()
             if ids.shape != (batch_size, model.top_k_for_generation, model.num_hierarchies) or not torch.isfinite(scores).all():
                 raise RuntimeError(f'Invalid beam output for {route} at batch size {batch_size}')
+            shared_route = f'{route}_shared'
+            beams[shared_route] = partial(beams[route], shared_beam_cache=True)
+            shared_ids, shared_scores = beams[shared_route]()
+            try:
+                torch.testing.assert_close(shared_ids, ids, rtol=0, atol=0)
+                torch.testing.assert_close(shared_scores, scores, rtol=1e-4, atol=0)
+            except AssertionError as error:
+                raise RuntimeError(f'Shared cache changed the output for {route} at batch size {batch_size}') from error
         timings = (settings['iterations'], settings['warmup'])
-        results[str(batch_size)] = dict(prefill=measure(prefills, *timings), beam=measure(beams, *timings))
+        results[str(batch_size)] = {
+            stage: with_peak_memory(calls, measure(calls, *timings), device)
+            for stage, calls in (('prefill', prefills), ('beam', beams))
+        }
     return results
 
 

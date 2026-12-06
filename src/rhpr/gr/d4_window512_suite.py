@@ -237,7 +237,8 @@ def run_latency_profile(plan):
             for route, metrics in routes.items():
                 _event('d4_inference_latency', batch_size=int(batch), stage=phase, route=route,
                        gpu_p50_ms=metrics['gpu_p50_ms'], wall_p50_ms=metrics['wall_p50_ms'],
-                       wall_p95_ms=metrics['wall_p95_ms'])
+                       wall_p95_ms=metrics['wall_p95_ms'], peak_allocated_bytes=metrics['peak_allocated_bytes'],
+                       extra_peak_bytes=metrics['extra_peak_bytes'])
 
 
 def run(config, output):
@@ -281,19 +282,31 @@ def run(config, output):
         raise ValueError('Unexpected attention routes, seeds or datasets')
     checkpoints = resolve_checkpoints(continuation, config['trials']) if continuation else {}
     source=prepare_window_runtime(config,output)
-    (output/'workers').mkdir()
+    latency_profile = config.get('latency_profile')
+    profile_only = latency_profile and latency_profile.get('profile_only', False)
+    if profile_only:
+        slots = []
+    elif config['execution'].get('colab_gpu'):
+        slots = assignments_for(config, devices_for(config))
+    else:
+        slots = assignments(config, torch.cuda.device_count())
     plan_path=output/'window512-quality-plan.json'
     _write(plan_path,dict(config=config,source=str(source),output=str(output),
-                          yambda=str(yambda),kuai=str(kuai),
-                          checkpoints=checkpoints,
-                          assignments=assignments_for(config, devices_for(config))
-                          if config['execution'].get('colab_gpu') else assignments(config,torch.cuda.device_count())))
-    if config.get('latency_profile'):
+                          yambda=str(yambda),kuai=str(kuai),checkpoints=checkpoints,assignments=slots))
+    if latency_profile:
         from rhpr.gr.study_parallel import worker_environment
 
         subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.d4_window512_suite',
                         '--plan', str(plan_path), '--profile-latency'],
                        env=worker_environment(config, {'device': 'cuda:0'}), check=True)
+        if profile_only:
+            report = json.loads((output/'inference-latency.json').read_text())
+            return {f'b{batch}_{stage}_{route}_{metric}': values[metric]
+                    for batch, stages in report['timings'].items()
+                    for stage, routes in stages.items()
+                    for route, values in routes.items()
+                    for metric in ('wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes')}
+    (output/'workers').mkdir()
     summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
     metrics = ('validation_ndcg10','warm_epoch_median_seconds','validation_seconds',
                'training_examples_per_epoch','optimizer_updates','amp_skipped_updates')

@@ -81,6 +81,10 @@ class FullHistoryDecoderTest(unittest.TestCase):
         history, mask, users = (batch[key] for key in ('input_ids', 'attention_mask_encoder', 'user_id'))
         with torch.inference_mode():
             cached, cached_scores = model.generate(input_ids=history, attention_mask=mask, user_id=users)
+            shared, shared_scores = model.generate(input_ids=history, attention_mask=mask, user_id=users,
+                                                   shared_beam_cache=True)
+            torch.testing.assert_close(shared, cached, atol=0, rtol=0)
+            torch.testing.assert_close(shared_scores, cached_scores)
             ids = scores = None
             for level, head in enumerate(model.decoder.decoder_mlp):
                 codes, observed, who = history, mask, users
@@ -96,3 +100,53 @@ class FullHistoryDecoderTest(unittest.TestCase):
                 ids, scores, _ = model._beam_search_one_step(head(hidden[:, -1]), ids, scores, None, level, len(history))
             torch.testing.assert_close(cached, ids, atol=0, rtol=0)
             torch.testing.assert_close(cached_scores, scores)
+
+    def test_shared_beam_cache_preserves_sa_and_swa_predictions(self):
+        from functools import partial
+
+        import numpy as np
+        import torch
+
+        from rhpr.gr.d4_window512 import eval_prefill, synthetic_catalogue
+        from rhpr.gr.experiment import _model_batch
+        from rhpr.gr.ml1m_full_decoder import build_full_decoder, generate_next
+
+        cfg = dict(codebook_size=32, beam_width=20, d_model=16, d_ff=32, num_heads=2, d_kv=8,
+                   encoder_layers=1, decoder_layers=2, num_user_bins=8, dropout=0.0, attn_implementation='sdpa')
+        histories = np.arange(24).reshape(3, 8)
+        histories[1, :3] = -1
+        histories[2, :] = -1
+        for levels in (4, 8):
+            sids = synthetic_catalogue(levels, cfg['codebook_size'])
+            model = build_full_decoder(sids, cfg, 101, os.environ['RHPR_GRID_SOURCE']).eval()
+            batch = _model_batch(histories, np.arange(3), np.arange(24, 27), sids, 'cpu')
+            args = [batch[key] for key in ('attention_mask_encoder', 'input_ids', 'user_id')]
+            for window in (None, levels, 4 * levels):
+                with self.subTest(levels=levels, window=window), torch.inference_mode():
+                    prefill = partial(eval_prefill, window=window, tiled=window is not None)
+                    expected_ids, expected_scores = generate_next(model, *args, history_prefill=prefill)
+                    ids, scores = generate_next(model, *args, history_prefill=prefill, shared_beam_cache=True)
+                    torch.testing.assert_close(ids, expected_ids, rtol=0, atol=0)
+                    torch.testing.assert_close(scores, expected_scores, rtol=1e-4, atol=0)
+
+    def test_shared_beam_cache_reorders_only_suffix_with_duplicate_parents(self):
+        from types import SimpleNamespace
+
+        import torch
+
+        from rhpr.gr.shared_beam_cache import SharedBeamCache
+
+        prefix = torch.arange(8).reshape(2, 1, 4, 1)
+        history = SimpleNamespace(layers=[SimpleNamespace(keys=prefix, values=prefix + 100)])
+        cache = SharedBeamCache(history, torch.ones(2, 4), beam_width=3, max_steps=3)
+        key, value = cache.layers[0]
+        suffix = torch.arange(12).reshape(2, 1, 2, 3, 1)
+        key[..., 4:10, :].copy_(suffix.flatten(2, 3))
+        value[..., 4:10, :].copy_(suffix.flatten(2, 3) + 100)
+        cache.steps = 2
+        cache.reorder_cache(torch.tensor([2, 0, 2, 4, 4, 3]))
+        expected = torch.stack((suffix[0, ..., [2, 0, 2], :], suffix[1, ..., [1, 1, 0], :]))
+        torch.testing.assert_close(key[..., :4, :], prefix)
+        torch.testing.assert_close(value[..., :4, :], prefix + 100)
+        torch.testing.assert_close(key[..., 4:10, :], expected.flatten(2, 3))
+        torch.testing.assert_close(value[..., 4:10, :], expected.flatten(2, 3) + 100)
