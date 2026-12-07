@@ -107,7 +107,7 @@ class FullHistoryDecoderTest(unittest.TestCase):
         import numpy as np
         import torch
 
-        from rhpr.gr.d4_window512 import eval_prefill, generate_without_cache, synthetic_catalogue
+        from rhpr.gr.d4_window512 import enable_history_conv, eval_prefill, generate_without_cache, synthetic_catalogue
         from rhpr.gr.experiment import _model_batch
         from rhpr.gr.ml1m_full_decoder import build_full_decoder, generate_next
 
@@ -131,6 +131,14 @@ class FullHistoryDecoderTest(unittest.TestCase):
                     uncached_ids, uncached_scores = generate_without_cache(model, *args, window=window)
                     torch.testing.assert_close(uncached_ids, expected_ids, rtol=0, atol=0)
                     torch.testing.assert_close(uncached_scores, expected_scores, rtol=1e-4, atol=0)
+            enable_history_conv(model, levels * 2)
+            for method in ('sid', 'conv'):
+                with self.subTest(levels=levels, method=method), torch.inference_mode():
+                    prefill = partial(eval_prefill, window=levels * 2, tiled=method == 'sid', method=method)
+                    expected_ids, expected_scores = generate_next(model, *args, history_prefill=prefill)
+                    ids, scores = generate_next(model, *args, history_prefill=prefill, shared_beam_cache=True)
+                    torch.testing.assert_close(ids, expected_ids, rtol=0, atol=0)
+                    torch.testing.assert_close(scores, expected_scores, rtol=1e-4, atol=0)
 
     def test_shared_beam_cache_reorders_only_suffix_with_duplicate_parents(self):
         from types import SimpleNamespace
@@ -159,7 +167,7 @@ class FullHistoryDecoderTest(unittest.TestCase):
 
         import torch
 
-        from rhpr.gr.d4_window512 import enable_history_conv, eval_prefill, history_cache, train_loss
+        from rhpr.gr.d4_window512 import configure_prediction, enable_history_conv, eval_prefill, history_cache, train_loss
         from rhpr.gr.ml1m_full_decoder import embed_prefix, generate_next
 
         model, batch = self.model, self.batch
@@ -180,6 +188,10 @@ class FullHistoryDecoderTest(unittest.TestCase):
                     ids, scores = generate_next(model, *args, history_prefill=partial(eval_prefill, **settings))
                     self.assertEqual(ids.shape, (3, 3, 4))
                     self.assertTrue(torch.isfinite(scores).all())
+                    configure_prediction(model, shared_beam_cache=True, **settings)
+                    shared_ids, shared_scores = model.generate(*args)
+                    torch.testing.assert_close(shared_ids, ids, atol=0, rtol=0)
+                    torch.testing.assert_close(shared_scores, scores, atol=0, rtol=1e-4)
         loss = train_loss(model, batch, window=8, tiled=False, method='conv')
         loss.backward()
         grad = model.decoder.decoder.block[0].history_conv.weight.grad

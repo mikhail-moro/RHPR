@@ -91,7 +91,8 @@ def fit(trial, cases, index, width, plan, output):
         with torch.random.fork_rng(devices=[]):
             enable_history_conv(model, trial['window'])
     model.cuda()
-    configure_prediction(model, trial['window'], trial['tiled_eval'], method=method)
+    configure_prediction(model, trial['window'], trial['tiled_eval'],
+                         shared_beam_cache=True, method=method)
     checkpoint = plan.get('checkpoints', {}).get(trial['id'])
     resume_from = Path(checkpoint['directory']) if checkpoint else None
     if checkpoint:
