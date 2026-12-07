@@ -76,6 +76,16 @@ def dataset_input(name, plan):
     return cases,index,width
 
 
+def validate_method_schedule(training, selection, curves):
+    last = selection['training_epochs']
+    expected = list(range(training['validation_interval'], last + 1, training['validation_interval']))
+    if (not training['min_epochs'] <= last <= training['max_epochs']
+            or selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
+            or not expected or expected[-1] != last
+            or [row['epoch'] for row in curves if 'validation' in row] != expected):
+        raise RuntimeError('The method grid did not follow its registered validation schedule')
+
+
 def fit(trial, cases, index, width, plan, output):
     from rhpr.gr.sid_study import state_digest
 
@@ -93,6 +103,16 @@ def fit(trial, cases, index, width, plan, output):
     model.cuda()
     configure_prediction(model, trial['window'], trial['tiled_eval'],
                          shared_beam_cache=True, method=method)
+    model.eval()
+    sample = _model_batch(*(array[:2] for array in cases['validation']), index.sids, 'cuda:0')
+    with torch.inference_mode():
+        inputs = dict(attention_mask=sample['attention_mask_encoder'], input_ids=sample['input_ids'],
+                      user_id=sample['user_id'])
+        legacy_ids, legacy_scores = model.generate(**inputs, shared_beam_cache=False)
+        shared_ids, shared_scores = model.generate(**inputs)
+        torch.testing.assert_close(shared_ids, legacy_ids, rtol=0, atol=0)
+        torch.testing.assert_close(shared_scores, legacy_scores, rtol=1e-4, atol=0)
+    _event('d4_shared_beam_cache_verified', trial=trial['id'], samples=len(sample['input_ids']))
     checkpoint = plan.get('checkpoints', {}).get(trial['id'])
     resume_from = Path(checkpoint['directory']) if checkpoint else None
     if checkpoint:
@@ -108,11 +128,7 @@ def fit(trial, cases, index, width, plan, output):
     curves = json.loads((output/'training-curves.json').read_text())
     training = config['training']
     if config.get('method_grid'):
-        expected = list(range(training['validation_interval'], training['max_epochs'] + 1,
-                              training['validation_interval']))
-        if (selection['training_epochs'] != training['max_epochs']
-                or [row['epoch'] for row in curves if 'validation' in row] != expected):
-            raise RuntimeError('The method grid did not follow its registered validation schedule')
+        validate_method_schedule(training, selection, curves)
     elif resume_from is None:
         if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
             raise RuntimeError('Expected exactly ten full epochs and one quality validation')
@@ -433,7 +449,8 @@ def run(config, output):
         metrics += ('test_ndcg10','test_recall10','test_seconds','best_epoch','training_epochs',
                     'stopping_reason','continuation_optimizer_training_seconds')
     elif methods:
-        metrics += ('test_ndcg10', 'test_recall10', 'best_epoch', 'training_epochs', 'parameters')
+        metrics += ('test_ndcg10', 'test_recall10', 'best_epoch', 'training_epochs',
+                    'stopping_reason', 'parameters')
     results = {f'{name}_{metric}': row[metric] for name, row in summary['results'].items() for metric in metrics}
     if methods:
         profile = json.loads((output/'method-prefill.json').read_text())
