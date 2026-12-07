@@ -3,6 +3,7 @@ import argparse
 from copy import deepcopy
 from functools import partial
 import json
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -15,7 +16,7 @@ import torch
 
 from rhpr.gr.d4_window512 import configure_prediction, enable_history_conv, eval_prefill, train_loss, with_peak_memory
 from rhpr.gr.data import file_sha256
-from rhpr.gr.experiment import _evaluate, _event, _train_generator, _write
+from rhpr.gr.experiment import _evaluate, _event, _model_batch, _train_generator, _write
 from rhpr.gr.ml1m_full_decoder import build_full_decoder, embed_prefix
 from rhpr.gr.study_parallel import atomic_json
 
@@ -247,9 +248,11 @@ def run_latency_profile(plan):
                   history_tokens=512, beam_width=model.top_k_for_generation,
                   checkpoint_trial=trial['id'], checkpoint_epoch=checkpoint['epoch'],
                   uncached_batch_sizes=profile.get('uncached_batch_sizes', []),
-                  timings=benchmark_inference(model, cases['validation'], index.sids, profile))
-    _write(Path(plan['output'])/'inference-latency.json', report)
-    for batch, phases in report['timings'].items():
+                  timings={})
+
+    def report_batch(batch, phases):
+        report['timings'][str(batch)] = phases
+        atomic_json(Path(plan['output'])/'inference-latency.json', report)
         for phase, routes in phases.items():
             for route, metrics in routes.items():
                 _event('d4_inference_latency', batch_size=int(batch), stage=phase, route=route,
@@ -257,6 +260,19 @@ def run_latency_profile(plan):
                        wall_p95_ms=metrics['wall_p95_ms'], peak_allocated_bytes=metrics['peak_allocated_bytes'],
                        extra_peak_bytes=metrics['extra_peak_bytes'],
                        **{name: metrics[name] for name in ('expand_gpu_p50_ms', 'reorder_gpu_p50_ms') if name in metrics})
+
+    benchmark_inference(model, cases['validation'], index.sids, profile, on_batch=report_batch)
+
+
+def method_profile_source(parent, output):
+    if parent is None:
+        return output
+    input_root = Path(os.environ.get('RHPR_INPUT_ROOT', '/kaggle/input'))
+    _, slug = parent['kernel'].split('/')
+    for path in input_root.rglob('suite-results.json'):
+        if slug in path.parts and file_sha256(path) == parent['suite_sha256']:
+            return path.parent
+    raise FileNotFoundError(f'Cannot find the pinned method results from {parent["kernel"]}')
 
 
 @torch.inference_mode()
@@ -269,6 +285,10 @@ def run_method_profile(plan):
     torch.set_num_threads(1)
     config = plan['config']
     spec, output = config['method_grid'], Path(plan['output'])
+    source = method_profile_source(spec.get('profile_parent'), output)
+    summary = json.loads((source/'suite-results.json').read_text())
+    if summary['failures'] or summary['results'].keys() != {t['id'] for t in config['trials']}:
+        raise ValueError('Prefill profiling requires the complete method grid')
     window = spec['window_tokens']
     report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, precision='fp32',
                   history_tokens=512, window_tokens=window, datasets={})
@@ -282,9 +302,11 @@ def run_method_profile(plan):
                                        trial['seed'], plan['source'])
             if method == 'conv':
                 enable_history_conv(model, window)
-            path = output/'trials'/trial['id']/'generator-best.pt'
+            path = source/'trials'/trial['id']/'generator-best.pt'
             checkpoint = torch.load(path, map_location='cpu', weights_only=False)
-            if checkpoint['config']['attention_route'] != trial:
+            selected = summary['results'][trial['id']]
+            if (checkpoint['config']['attention_route'] != trial or checkpoint['epoch'] != selected['best_epoch']
+                    or checkpoint['validation']['ndcg@10'] != selected['validation_ndcg10']):
                 raise ValueError(f'Prefill checkpoint does not match {trial["id"]}')
             model.load_state_dict(checkpoint['model'])
             models[method] = model.cuda().eval()
@@ -305,7 +327,11 @@ def run_method_profile(plan):
             results = measure(calls, spec['iterations'], spec['warmup'])
             timings[str(batch_size)] = with_peak_memory(calls, results, 'cuda:0')
         report['datasets'][dataset] = dict(checkpoints=checkpoints, timings=timings)
-    _write(output/'method-prefill.json', report)
+        atomic_json(output/'method-prefill.json', report)
+        for batch, routes in timings.items():
+            for method, row in routes.items():
+                _event('d4_method_prefill', dataset=dataset, batch_size=int(batch), method=method,
+                       **{key: value for key, value in row.items() if key != 'samples_ms'})
 
 
 def run(config, output):
@@ -359,7 +385,9 @@ def run(config, output):
     checkpoints = resolve_checkpoints(continuation, config['trials']) if continuation else {}
     source=prepare_window_runtime(config,output)
     latency_profile = config.get('latency_profile')
-    profile_only = latency_profile and latency_profile.get('profile_only', False)
+    cache_profile_only = latency_profile and latency_profile.get('profile_only', False)
+    method_profile_only = methods and methods.get('profile_parent') is not None
+    profile_only = cache_profile_only or method_profile_only
     if profile_only:
         slots = []
     elif config['execution'].get('colab_gpu'):
@@ -375,7 +403,7 @@ def run(config, output):
         subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.d4_window512_suite',
                         '--plan', str(plan_path), '--profile-latency'],
                        env=worker_environment(config, {'device': 'cuda:0'}), check=True)
-        if profile_only:
+        if cache_profile_only:
             report = json.loads((output/'inference-latency.json').read_text())
             return {f'b{batch}_{stage}_{route}_{metric}': values[metric]
                     for batch, stages in report['timings'].items()
@@ -383,8 +411,12 @@ def run(config, output):
                     for route, values in routes.items()
                     for metric in ('wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes',
                                    'expand_gpu_p50_ms', 'reorder_gpu_p50_ms') if metric in values}
-    (output/'workers').mkdir()
-    summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
+    if method_profile_only:
+        summary = json.loads((method_profile_source(methods['profile_parent'], output)/'suite-results.json').read_text())
+        atomic_json(output/'suite-results.json', summary)
+    else:
+        (output/'workers').mkdir()
+        summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
     if methods:
         from rhpr.gr.study_parallel import worker_environment
 

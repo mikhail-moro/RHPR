@@ -6,6 +6,7 @@ from statistics import median
 import subprocess
 import sys
 from time import perf_counter
+from weakref import WeakMethod
 
 import numpy as np
 import torch
@@ -136,10 +137,14 @@ def profile_reorders(call, repeats, *, shared):
         events = []
 
         def probe(reorder):
+            # The cache owns this wrapper. A strong bound method would keep
+            # every expanded cache alive until the cyclic GC runs.
+            reorder_ref = WeakMethod(reorder)
+
             def timed(indices):
                 begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
                 begin.record()
-                reorder(indices)
+                reorder_ref()(indices)
                 end.record()
                 events.append((begin, end))
             return timed
@@ -161,7 +166,7 @@ def assert_beam_parity(actual, expected, route, batch_size):
 
 
 @torch.inference_mode()
-def benchmark_inference(model, examples, sids, settings):
+def benchmark_inference(model, examples, sids, settings, *, on_batch=None):
     from rhpr.gr.yambda_blocked_prefill import measure
 
     device = next(model.parameters()).device
@@ -200,6 +205,8 @@ def benchmark_inference(model, examples, sids, settings):
                 if not name.endswith('_uncached'):
                     results[str(batch_size)]['beam'][name].update(
                         profile_reorders(call, repeats, shared=name.endswith('_shared')))
+        if on_batch is not None:
+            on_batch(batch_size, results[str(batch_size)])
     return results
 
 
