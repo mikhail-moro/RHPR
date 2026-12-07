@@ -292,7 +292,7 @@ def run_method_profile(plan):
     window = spec['window_tokens']
     report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, precision='fp32',
                   history_tokens=512, window_tokens=window, datasets={})
-    for dataset in ('yambda', 'kuai'):
+    for dataset in spec.get('datasets', ('yambda', 'kuai')):
         cases, index, width = dataset_input(dataset, plan)
         models, checkpoints = {}, {}
         for method in ('sid', 'conv'):
@@ -346,12 +346,15 @@ def run(config, output):
     sweep = config.get('item_window_sweep')
     methods = config.get('method_grid')
     if methods:
-        datasets = ('yambda', 'kuai')
+        datasets = tuple(methods.get('datasets', ('yambda', 'kuai')))
+        sid_widths = {'yambda': 4, 'kuai': 8}
+        if not datasets or len(set(datasets)) != len(datasets) or set(datasets) - sid_widths.keys():
+            raise ValueError('Invalid method grid datasets')
         window = methods['window_tokens']
         expected = {(dataset, seed, window, method) for dataset in datasets
                     for seed in (101, 202) for method in ('sid', 'conv')}
-        if window < 8 or window % 8:
-            raise ValueError('The shared window must contain a whole number of SIDs in both datasets')
+        if window <= 0 or any(window % sid_widths[dataset] for dataset in datasets):
+            raise ValueError('The shared window must contain a whole number of SIDs in each dataset')
     elif continuation and 'parents' in continuation:
         datasets = tuple(dict.fromkeys(trial['dataset'] for trial in config['trials']))
         if not datasets or set(datasets) - {'yambda','kuai'}:
