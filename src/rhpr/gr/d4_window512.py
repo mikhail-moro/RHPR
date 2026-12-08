@@ -354,6 +354,8 @@ def run_worker(plan):
     check_worker(config, transformers.__version__)
     torch.set_num_threads(1)
     settings = config['profile']
+    if settings.get('history_lengths'):
+        return profile_long_histories(config, plan['source'], output)
     report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, history_tokens=512,
                   seed=config['seed'], batch_size=settings['physical_batch_size'],
                   accumulation=settings['accumulation'], cases={})
@@ -377,6 +379,47 @@ def run_worker(plan):
         _write(output / 'window512-profile.json', report)
         del model
     _write(output / 'window512-metrics.json', metrics)
+
+
+def profile_long_histories(config, source, output):
+    import gc
+
+    settings = config['profile']
+    report = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, cases={})
+    metrics = {}
+    for levels in (4, 8):
+        sids = synthetic_catalogue(levels, 256 if levels == 4 else 512)
+        for length in settings['history_lengths']:
+            for name, window, tiled in (('sa', None, False), ('swa', levels * 4, True)):
+                key = f'l{levels}_n{length}_{name}'
+                attempts = []
+                for batch_size in settings['physical_batch_sizes']:
+                    model = batch = None
+                    try:
+                        model = build_full_decoder(sids, {**config['generator'],
+                            'codebook_size': 256 if levels == 4 else 512}, config['seed'], source).cuda()
+                        batch, _ = synthetic_batches(sids, batch_size, length, 'cuda:0')
+                        timing = optimizer_benchmark(model, batch, window, tiled,
+                            dict(accumulation=1, warmup=settings['warmup'], iterations=settings['iterations']))
+                        timing.update(physical_batch_size=batch_size, attempted_batch_sizes=attempts)
+                        report['cases'][key] = timing
+                        for field in ('physical_batch_size', 'optimizer_step_ms', 'training_peak_bytes'):
+                            metrics[f'{key}_{field}'] = timing[field]
+                        _event('d4_long_history_profile', levels=levels, history_tokens=length,
+                               route=name, **timing)
+                        break
+                    except torch.cuda.OutOfMemoryError:
+                        attempts.append(batch_size)
+                        _event('d4_long_history_oom', levels=levels, history_tokens=length,
+                               route=name, physical_batch_size=batch_size)
+                    finally:
+                        del model, batch
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                else:
+                    raise RuntimeError(f'No physical batch fits for {key}')
+                _write(output / 'long-history-profile.json', report)
+                _write(output / 'window512-metrics.json', metrics)
 
 
 if __name__ == '__main__':
