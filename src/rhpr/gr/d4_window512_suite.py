@@ -295,7 +295,9 @@ def method_profile_source(parent, output):
 @torch.inference_mode()
 def run_method_profile(plan):
     import transformers
+    from rhpr.gr.d4_window512 import assert_beam_parity
     from rhpr.gr.ml1m_devices import check_worker
+    from rhpr.gr.ml1m_full_decoder import generate_next
     from rhpr.gr.yambda_blocked_prefill import measure
 
     check_worker({'execution': {'worker_devices': ['cuda:0'], 'kaggle_gpu': 'T4'}}, transformers.__version__)
@@ -328,7 +330,7 @@ def run_method_profile(plan):
             model.load_state_dict(checkpoint['model'])
             models[method] = model.cuda().eval()
             checkpoints[method] = dict(trial=trial['id'], epoch=checkpoint['epoch'])
-        timings = {}
+        timings, generation_timings = {}, {}
         for batch_size in spec['batch_sizes']:
             batch = _model_batch(*(a[:batch_size] for a in cases['validation']), index.sids, 'cuda:0')
             inputs = [batch[key] for key in ('input_ids', 'attention_mask_encoder', 'user_id')]
@@ -343,7 +345,30 @@ def run_method_profile(plan):
             }
             results = measure(calls, spec['iterations'], spec['warmup'])
             timings[str(batch_size)] = with_peak_memory(calls, results, 'cuda:0')
+            if spec.get('generation_latency'):
+                args = (batch['attention_mask_encoder'], batch['input_ids'], batch['user_id'])
+                routes = {
+                    'sa': (models['sid'], dict(window=None, tiled=False)),
+                    'swa': (models['sid'], dict(window=window, tiled=True)),
+                    'sid': (models['sid'], dict(window=window, tiled=True, method='sid')),
+                    'conv': (models['conv'], dict(window=window, tiled=False, method='conv')),
+                }
+                calls = {}
+                for name, (model, settings) in routes.items():
+                    generate = partial(generate_next, model, *args,
+                                       history_prefill=partial(eval_prefill, **settings))
+                    legacy = generate(shared_beam_cache=False)
+                    shared = partial(generate, shared_beam_cache=True)
+                    assert_beam_parity(shared(), legacy, name, batch_size)
+                    calls[name] = shared
+                results = measure(calls, spec['iterations'], spec['warmup'])
+                generation_timings[str(batch_size)] = with_peak_memory(calls, results, 'cuda:0')
+                for name, row in generation_timings[str(batch_size)].items():
+                    _event('d4_method_generation', dataset=dataset, batch_size=batch_size, method=name,
+                           **{key: value for key, value in row.items() if key != 'samples_ms'})
         report['datasets'][dataset] = dict(checkpoints=checkpoints, timings=timings)
+        if generation_timings:
+            report['datasets'][dataset]['generation_timings'] = generation_timings
         atomic_json(output/'method-prefill.json', report)
         for batch, routes in timings.items():
             for method, row in routes.items():
@@ -459,6 +484,12 @@ def run(config, output):
                         for batch, routes in entry['timings'].items()
                         for method, row in routes.items()
                         for metric in ('gpu_p50_ms', 'wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes')})
+        if methods.get('generation_latency'):
+            results.update({f'{dataset}_b{batch}_{method}_generation_{metric}': row[metric]
+                            for dataset, entry in profile['datasets'].items()
+                            for batch, routes in entry['generation_timings'].items()
+                            for method, row in routes.items()
+                            for metric in ('gpu_p50_ms', 'wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes')})
     return results
 
 
