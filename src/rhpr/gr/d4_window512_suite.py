@@ -93,12 +93,15 @@ def dataset_input(name, plan):
     return cases,index,width
 
 
-def validate_method_schedule(training, selection, curves):
+def validate_method_schedule(training, selection, curves, *, allow_time_budget=False):
     last = selection['training_epochs']
     expected = list(range(training['validation_interval'], last + 1, training['validation_interval']))
-    if (not training['min_epochs'] <= last <= training['max_epochs']
-            or selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
-            or not expected or expected[-1] != last
+    reason = selection['stopping_reason']
+    budget_exit = allow_time_budget and reason == 'time_budget'
+    if (not 0 < last <= training['max_epochs']
+            or not expected
+            or (not budget_exit and (last < training['min_epochs'] or expected[-1] != last
+                                     or reason not in ('epoch_limit', 'early_stopping')))
             or [row['epoch'] for row in curves if 'validation' in row] != expected):
         raise RuntimeError('The method grid did not follow its registered validation schedule')
 
@@ -151,7 +154,7 @@ def fit(trial, cases, index, width, plan, output):
     curves = json.loads((output/'training-curves.json').read_text())
     training = config['training']
     if config.get('method_grid') or long_history:
-        validate_method_schedule(training, selection, curves)
+        validate_method_schedule(training, selection, curves, allow_time_budget=bool(long_history))
     elif resume_from is None:
         if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
             raise RuntimeError('Expected exactly ten full epochs and one quality validation')
@@ -406,6 +409,7 @@ def run_history_length_profile(plan):
 
     torch.set_num_threads(1)
     config = plan['config']
+    history_lengths = config['history_length_sweep'].get('profile_history_tokens', (512, 1024, 2048))
     output = Path(plan['output'])
     selections = json.loads((output / 'suite-results.json').read_text())['results']
     results = {}
@@ -427,7 +431,7 @@ def run_history_length_profile(plan):
             model.load_state_dict(checkpoint['model'])
             models[name] = model.cuda().eval()
             configure_prediction(model, trial['window'], trial['tiled_eval'], shared_beam_cache=True)
-        for length in (512, 1024, 2048):
+        for length in history_lengths:
             cropped = contexts[:, -(length // index.sid_length):]
             for batch_size in (1, 16):
                 batch = _model_batch(cropped[:batch_size], users[:batch_size], targets[:batch_size],
@@ -460,9 +464,11 @@ def run(config, output):
         levels = {'yambda': 4, 'kuai': 8}
         datasets = tuple(long_history['case_sha256'])
         lengths, seeds = long_history['history_tokens'], long_history['seeds']
+        profile_lengths = long_history.get('profile_history_tokens', (512, 1024, 2048))
         if (not datasets or set(datasets) - levels.keys()
                 or set(long_history['dataset_training']) != set(datasets)
-                or not lengths or not seeds or not set(lengths) <= {1024, 2048}):
+                or not lengths or not seeds or not set(lengths) <= {512, 768, 1024, 2048}
+                or not profile_lengths or not set(profile_lengths) <= {512, 768, 1024, 2048}):
             raise ValueError('Expected paired Yambda and KuaiRecV2 long-history trials')
         expected = {(dataset, seed, window, length) for dataset in datasets for seed in seeds
                     for window in (None, 4 * levels[dataset]) for length in lengths}

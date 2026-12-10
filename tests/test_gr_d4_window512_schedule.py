@@ -23,6 +23,16 @@ class MethodScheduleTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             validate_method_schedule(training, dict(training_epochs=25, stopping_reason='time_limit'), curves)
 
+    def test_long_history_budget_can_end_between_validation_epochs(self):
+        training = dict(min_epochs=20, max_epochs=60, validation_interval=5)
+        selection = dict(training_epochs=18, stopping_reason='time_budget')
+        curves = [dict(epoch=epoch, validation={}) for epoch in (5, 10, 15)]
+        validate_method_schedule(training, selection, curves, allow_time_budget=True)
+        with self.assertRaises(RuntimeError):
+            validate_method_schedule(training, selection, curves)
+        with self.assertRaises(RuntimeError):
+            validate_method_schedule(training, selection, curves[:-1], allow_time_budget=True)
+
 
 if __name__ == '__main__':
     unittest.main()
