@@ -66,6 +66,23 @@ def dataset_input(name, plan):
             cases = {split:example_arrays(f,split) for split in SPLIT_NAMES}
         validate_split(cases,sids,config['kuai']['users'],1,8)
         width = config['kuai']['codebook_size']
+    if sweep := config.get('history_length_sweep'):
+        path = Path(plan['long_histories']) / f'{name}-long.npz'
+        with np.load(path, allow_pickle=False) as packed:
+            extended = {split: example_arrays(packed, split) for split in SPLIT_NAMES}
+        from rhpr.gr.movie_data import case_digest
+
+        if {split: case_digest(arrays) for split, arrays in extended.items()} != sweep['case_sha256'][name]:
+            raise ValueError(f'{name} extended histories differ from the pin')
+        for split, (prefix, users, targets) in extended.items():
+            old_prefix, old_users, old_targets = cases[split]
+            expected_width = 2048 // sids.shape[1] - (7 if split == 'train' else 0)
+            if (prefix.shape != (len(old_prefix), expected_width)
+                    or not np.array_equal(prefix[:, -old_prefix.shape[1]:], old_prefix)
+                    or not np.array_equal(users, old_users)
+                    or not np.array_equal(targets, old_targets)):
+                raise ValueError(f'{name} {split} differs from the original cohort or targets')
+        cases = extended
     if sids.max() >= width:
         raise ValueError('SID code exceeds the full codebook')
     # The free beam only needs exact path-to-item lookup, so a trie is unnecessary.
@@ -91,7 +108,13 @@ def fit(trial, cases, index, width, plan, output):
 
     config = deepcopy(plan['config'])
     config['seed'] = trial['seed']
-    config['data'] = {'history_items':512//index.sid_length}
+    long_history = config.get('history_length_sweep')
+    history_items = trial.get('history_tokens', 512) // index.sid_length
+    if long_history:
+        cases = {split: (prefix[:, -(history_items - (7 if split == 'train' else 0)):], users, targets)
+                 for split, (prefix, users, targets) in cases.items()}
+        config['training'].update(long_history['dataset_training'][trial['dataset']])
+    config['data'] = {'history_items': history_items}
     config['generator']['codebook_size'] = width
     config['attention_route'] = trial
     model = build_full_decoder(index.sids, config['generator'], trial['seed'], plan['source'])
@@ -127,7 +150,7 @@ def fit(trial, cases, index, width, plan, output):
                                  loss_fn=partial(train_loss, window=trial['window'], tiled=trial['tiled_train'], method=method))
     curves = json.loads((output/'training-curves.json').read_text())
     training = config['training']
-    if config.get('method_grid'):
+    if config.get('method_grid') or long_history:
         validate_method_schedule(training, selection, curves)
     elif resume_from is None:
         if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
@@ -142,7 +165,7 @@ def fit(trial, cases, index, width, plan, output):
                 or selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
                 or validation_epochs != expected_validation or validation_epochs[-1] != last):
             raise RuntimeError('The plateau continuation did not follow its registered epoch and validation schedule')
-    if resume_from is not None or config.get('method_grid'):
+    if resume_from is not None or config.get('method_grid') or long_history:
         test, ids, scores = _evaluate(
             model, cases['test'], index, training['evaluation_batch_size'], 'cuda:0',
             precision=training['evaluation_precision'],
@@ -153,6 +176,7 @@ def fit(trial, cases, index, width, plan, output):
         selection.update(test_ndcg10=test['ndcg@10'],test_recall10=test['recall@10'],
                          test_seconds=test['seconds'])
     return dict(seed=trial['seed'],dataset=trial['dataset'],window=trial['window'],
+                history_tokens=history_items * index.sid_length,
                 method=method,
                 parameters=sum(parameter.numel() for parameter in model.parameters()),
                 initialization_group=f"{trial['dataset']}_{trial['seed']}",initial_state_sha256=initial,
@@ -376,6 +400,49 @@ def run_method_profile(plan):
                        **{key: value for key, value in row.items() if key != 'samples_ms'})
 
 
+@torch.inference_mode()
+def run_history_length_profile(plan):
+    from rhpr.gr.yambda_blocked_prefill import measure
+
+    torch.set_num_threads(1)
+    config = plan['config']
+    output = Path(plan['output'])
+    selections = json.loads((output / 'suite-results.json').read_text())['results']
+    results = {}
+    for dataset in config['history_length_sweep']['case_sha256']:
+        cases, index, width = dataset_input(dataset, plan)
+        contexts, users, targets = cases['validation']
+        models = {}
+        for trial in config['trials']:
+            if trial['dataset'] != dataset:
+                continue
+            name = trial['id']
+            path = output / 'trials' / name / 'generator-best.pt'
+            checkpoint = torch.load(path, map_location='cpu', weights_only=False)
+            if (checkpoint['config']['attention_route'] != trial
+                    or checkpoint['epoch'] != selections[name]['best_epoch']):
+                raise ValueError(f'Unexpected checkpoint for {name}')
+            model = build_full_decoder(index.sids, {**config['generator'], 'codebook_size': width},
+                                       trial['seed'], plan['source'])
+            model.load_state_dict(checkpoint['model'])
+            models[name] = model.cuda().eval()
+            configure_prediction(model, trial['window'], trial['tiled_eval'], shared_beam_cache=True)
+        for length in (512, 1024, 2048):
+            cropped = contexts[:, -(length // index.sid_length):]
+            for batch_size in (1, 16):
+                batch = _model_batch(cropped[:batch_size], users[:batch_size], targets[:batch_size],
+                                     index.sids, 'cuda:0')
+                inputs = dict(attention_mask=batch['attention_mask_encoder'],
+                              input_ids=batch['input_ids'], user_id=batch['user_id'])
+                calls = {name: partial(model.generate, **inputs) for name, model in models.items()}
+                timings = with_peak_memory(calls, measure(calls, 16, 3), 'cuda:0')
+                for name, row in timings.items():
+                    results[f'{name}_n{length}_b{batch_size}'] = row
+                    _event('d4_long_history_generation', trial=name, history_tokens=length,
+                           batch_size=batch_size, **{k: v for k, v in row.items() if k != 'samples_ms'})
+                atomic_json(output / 'history-length-generation.json', results)
+
+
 def run(config, output):
     from rhpr.gr.ae_suite import assignments, launch_workers
     from rhpr.gr.ml1m_window_tiger import prepare_window_runtime
@@ -387,7 +454,25 @@ def run(config, output):
     continuation = config.get('continuation')
     sweep = config.get('item_window_sweep')
     methods = config.get('method_grid')
-    if methods:
+    long_history = config.get('history_length_sweep')
+    long_histories = None
+    if long_history:
+        levels = {'yambda': 4, 'kuai': 8}
+        datasets = tuple(long_history['case_sha256'])
+        lengths, seeds = long_history['history_tokens'], long_history['seeds']
+        if (not datasets or set(datasets) - levels.keys()
+                or set(long_history['dataset_training']) != set(datasets)
+                or not lengths or not seeds or not set(lengths) <= {1024, 2048}):
+            raise ValueError('Expected paired Yambda and KuaiRecV2 long-history trials')
+        expected = {(dataset, seed, window, length) for dataset in datasets for seed in seeds
+                    for window in (None, 4 * levels[dataset]) for length in lengths}
+        if 'path' in long_history:
+            long_histories = resolve_dataset_directory(long_history['path'])
+        for trial in config['trials']:
+            tiled = trial['window'] is not None
+            if trial['tiled_train'] != tiled or trial['tiled_eval'] != tiled:
+                raise ValueError('The SWA trials require tiled attention for training and evaluation')
+    elif methods:
         datasets = tuple(methods.get('datasets', ('yambda', 'kuai')))
         sid_widths = {'yambda': 4, 'kuai': 8}
         if not datasets or len(set(datasets)) != len(datasets) or set(datasets) - sid_widths.keys():
@@ -418,12 +503,24 @@ def run(config, output):
         windows = (None, 64) if continuation else (None, 32, 64)
         expected = {(dataset, seed, window) for dataset in datasets for seed in (101, 202) for window in windows}
     yambda = locate_parent(config['yambda']) if 'yambda' in datasets else None
+    if long_history and 'yambda_listens' in long_history:
+        from rhpr.gr.yambda_long_history import build_long_cases
+
+        dataset_source = long_history['yambda_listens']
+        source_root = resolve_dataset_directory(dataset_source['path'])
+        long_histories = Path(config['resources']['scratch_path'])
+        long_histories.mkdir(parents=True, exist_ok=True)
+        arrays = build_long_cases(source_root / 'sequential/50m/listens.parquet', yambda,
+                                  dataset_source['sha256'])
+        np.savez_compressed(long_histories / 'yambda-long.npz', **arrays)
+        del arrays
     kuai = None
     if 'kuai' in datasets:
         kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
         if file_sha256(kuai)!=config['kuai']['sha256']:
             raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
-    routes = {(t['dataset'], t['seed'], t['window'], t['method']) if methods
+    routes = {(t['dataset'], t['seed'], t['window'], t['history_tokens']) if long_history
+              else (t['dataset'], t['seed'], t['window'], t['method']) if methods
               else (t['dataset'], t['seed'], t['window']) for t in config['trials']}
     if len(routes) != len(config['trials']) or (expected is not None and routes != expected):
         raise ValueError('Unexpected attention routes, seeds or datasets')
@@ -441,7 +538,8 @@ def run(config, output):
         slots = assignments(config, torch.cuda.device_count())
     plan_path=output/'window512-quality-plan.json'
     _write(plan_path,dict(config=config,source=str(source),output=str(output),
-                          yambda=str(yambda),kuai=str(kuai),checkpoints=checkpoints,assignments=slots))
+                          yambda=str(yambda),kuai=str(kuai),long_histories=str(long_histories),
+                          checkpoints=checkpoints,assignments=slots))
     if latency_profile:
         from rhpr.gr.study_parallel import worker_environment
 
@@ -473,10 +571,19 @@ def run(config, output):
     if continuation:
         metrics += ('test_ndcg10','test_recall10','test_seconds','best_epoch','training_epochs',
                     'stopping_reason','continuation_optimizer_training_seconds')
-    elif methods:
+    elif methods or long_history:
         metrics += ('test_ndcg10', 'test_recall10', 'best_epoch', 'training_epochs',
                     'stopping_reason', 'parameters')
     results = {f'{name}_{metric}': row[metric] for name, row in summary['results'].items() for metric in metrics}
+    if long_history:
+        from rhpr.gr.study_parallel import worker_environment
+
+        subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.d4_window512_suite',
+                        '--plan', str(plan_path), '--profile-history-lengths'],
+                       env=worker_environment(config, {'device': 'cuda:0'}), check=True)
+        timings = json.loads((output / 'history-length-generation.json').read_text())
+        results.update({f'{route}_{metric}': row[metric] for route, row in timings.items()
+                        for metric in ('wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes')})
     if methods:
         profile = json.loads((output/'method-prefill.json').read_text())
         results.update({f'{dataset}_b{batch}_{method}_prefill_{metric}': row[metric]
@@ -500,11 +607,14 @@ if __name__ == '__main__':
     mode.add_argument('--slot', type=int)
     mode.add_argument('--profile-latency', action='store_true')
     mode.add_argument('--profile-methods', action='store_true')
+    mode.add_argument('--profile-history-lengths', action='store_true')
     args=parser.parse_args()
     plan = json.loads(args.plan.read_text())
     if args.profile_latency:
         run_latency_profile(plan)
     elif args.profile_methods:
         run_method_profile(plan)
+    elif args.profile_history_lengths:
+        run_history_length_profile(plan)
     else:
         run_worker(plan,args.slot)

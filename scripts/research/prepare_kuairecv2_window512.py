@@ -98,7 +98,7 @@ def catalogue(parts):
     return items,sids,overflow
 
 
-def cases(events, items):
+def cases(events, items, history_items=64):
     item_row=np.searchsorted(items,events['i'])
     matched=(item_row<len(items))&(items[item_row.clip(max=len(items)-1)]==events['i'])
     missing=int((~matched).sum())
@@ -120,9 +120,13 @@ def cases(events, items):
             continue
         values=codes[start:end]
         uid=users[start]
-        variants=(('train',values[train_end-8-57:train_end-8],values[train_end-8:train_end]),
-                  ('validation',values[train_end-64:train_end],values[val_pos]),
-                  ('test',np.r_[values[train_end-63:train_end],values[val_pos]],values[-1]))
+        train_width = history_items - 7
+        prefix = values[max(0, train_end - 8 - train_width):train_end - 8]
+        if len(prefix) < train_width:
+            prefix = np.pad(prefix, (train_width - len(prefix), 0), constant_values=-1)
+        variants=(('train',prefix,values[train_end-8:train_end]),
+                  ('validation',values[train_end-history_items:train_end],values[val_pos]),
+                  ('test',np.r_[values[train_end-history_items+1:train_end],values[val_pos]],values[-1]))
         for name,ctx,target in variants:
             for column,x in zip(store[name],(ctx,uid,target),strict=True):
                 column.append(x)
