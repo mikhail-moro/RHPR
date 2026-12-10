@@ -117,6 +117,8 @@ def fit(trial, cases, index, width, plan, output):
         cases = {split: (prefix[:, -(history_items - (7 if split == 'train' else 0)):], users, targets)
                  for split, (prefix, users, targets) in cases.items()}
         config['training'].update(long_history['dataset_training'][trial['dataset']])
+        if time_limits := long_history.get('trial_time_limits_seconds'):
+            config['training']['max_seconds'] = time_limits[trial['id']]
     config['data'] = {'history_items': history_items}
     config['generator']['codebook_size'] = width
     config['attention_route'] = trial
@@ -472,6 +474,10 @@ def run(config, output):
             raise ValueError('Expected paired Yambda and KuaiRecV2 long-history trials')
         expected = {(dataset, seed, window, length) for dataset in datasets for seed in seeds
                     for window in (None, 4 * levels[dataset]) for length in lengths}
+        time_limits = long_history.get('trial_time_limits_seconds')
+        if time_limits is not None and (time_limits.keys() != {trial['id'] for trial in config['trials']}
+                                        or any(type(value) is not int or value <= 0 for value in time_limits.values())):
+            raise ValueError('Long-history time limits must cover each trial with a positive number of seconds')
         if 'path' in long_history:
             long_histories = resolve_dataset_directory(long_history['path'])
         for trial in config['trials']:

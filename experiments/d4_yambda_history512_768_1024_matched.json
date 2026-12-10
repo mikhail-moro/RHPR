@@ -113,12 +113,12 @@
     "precision": "fp16",
     "evaluation_precision": "fp32",
     "grad_clip_norm": 1.0,
-    "max_epochs": 30,
+    "max_epochs": 120,
     "min_epochs": 30,
     "patience": 2,
-    "validation_interval": 15,
+    "validation_interval": 10,
     "evaluation_batch_size": 16,
-    "max_seconds": 12500,
+    "max_seconds": 13000,
     "validate_first_epoch": false,
     "scheduler": {
       "kind": "warmup_cosine",
@@ -126,7 +126,7 @@
       "total_epochs": 30,
       "min_lr": 0.001
     },
-    "patience_epochs": 10
+    "patience_epochs": 20
   },
   "trials": [
     {
@@ -195,8 +195,8 @@
     ],
     "dataset_training": {
       "yambda": {
-        "max_epochs": 30,
-        "max_seconds": 12500
+        "max_epochs": 120,
+        "max_seconds": 13000
       }
     },
     "yambda_listens": {
@@ -214,6 +214,14 @@
       512,
       768,
       1024
-    ]
+    ],
+    "trial_time_limits_seconds": {
+      "yambda_n1024_sa_101": 10000,
+      "yambda_n768_sa_101": 7250,
+      "yambda_n512_swa_101": 3300,
+      "yambda_n512_sa_101": 4950,
+      "yambda_n768_swa_101": 4300,
+      "yambda_n1024_swa_101": 4900
+    }
   }
 }
