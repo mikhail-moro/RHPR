@@ -1,0 +1,273 @@
+{
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 256,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 12,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime",
+      "carasik/rhpr-kuairecv2-long-view-window512",
+      "carasik/rhpr-kuairecv2-d4-long-histories"
+    ],
+    "kernel_sources": [
+      "carasik/rhpr-d4-kuai-history-matched"
+    ],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-d4-window512-plateau"
+  },
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "seed": 101,
+  "kind": "gr_d4_window512_quality",
+  "name": "d4-kuai-history-512-768-resume",
+  "execution": {
+    "worker_devices": [
+      "cuda:0",
+      "cuda:1"
+    ],
+    "cpu_threads_per_worker": 1
+  },
+  "compare_initialization_by_shape": true,
+  "backend_profile": "https://www.kaggle.com/code/carasik/rhpr-d4-window512-profile/versions/1",
+  "training": {
+    "device": "cuda",
+    "cpu_threads": 1,
+    "batch_size": 64,
+    "physical_batch_size": 16,
+    "targets_per_row": 8,
+    "learning_rate": 0.003,
+    "weight_decay": 0.0001,
+    "amp": true,
+    "precision": "fp16",
+    "evaluation_precision": "fp32",
+    "grad_clip_norm": 1.0,
+    "max_epochs": 120,
+    "min_epochs": 30,
+    "patience": 2,
+    "validation_interval": 10,
+    "evaluation_batch_size": 16,
+    "max_seconds": 13000,
+    "validate_first_epoch": false,
+    "scheduler": {
+      "kind": "warmup_cosine",
+      "warmup_epochs": 2,
+      "total_epochs": 30,
+      "min_lr": 0.001
+    },
+    "patience_epochs": 20
+  },
+  "trials": [
+    {
+      "id": "kuai_n512_sa_101",
+      "dataset": "kuai",
+      "seed": 101,
+      "history_tokens": 512,
+      "window": null,
+      "tiled_train": false,
+      "tiled_eval": false
+    },
+    {
+      "id": "kuai_n768_sa_101",
+      "dataset": "kuai",
+      "seed": 101,
+      "history_tokens": 768,
+      "window": null,
+      "tiled_train": false,
+      "tiled_eval": false
+    },
+    {
+      "id": "kuai_n512_swa_101",
+      "dataset": "kuai",
+      "seed": 101,
+      "history_tokens": 512,
+      "window": 32,
+      "tiled_train": true,
+      "tiled_eval": true
+    }
+  ],
+  "history_length_sweep": {
+    "history_tokens": [
+      512,
+      768,
+      1024
+    ],
+    "seeds": [
+      101
+    ],
+    "dataset_training": {
+      "kuai": {
+        "max_epochs": 120,
+        "max_seconds": 13000
+      }
+    },
+    "case_sha256": {
+      "kuai": {
+        "train": "d2b721773b8a6f8c4ff2ae5b32c2940e8477a79953204730257a2eeddb97de7a",
+        "validation": "35a8c63a527a683410ceafaafed1c72cee40fc1ac180c7fe28135410e33befb7",
+        "test": "9d69ddca489eb5bb63ff060d1e5f158095fde58b0a279f9e552545810d7c22e8"
+      }
+    },
+    "path": "/kaggle/input/datasets/carasik/rhpr-kuairecv2-d4-long-histories",
+    "profile_history_tokens": [
+      512,
+      768,
+      1024
+    ],
+    "trial_time_limits_seconds": {
+      "kuai_n512_sa_101": 11500,
+      "kuai_n768_sa_101": 22300,
+      "kuai_n512_swa_101": 7750
+    }
+  },
+  "kuai": {
+    "path": "/kaggle/input/datasets/carasik/rhpr-kuairecv2-long-view-window512",
+    "sha256": "84239da72a26a9ff64dedbf3a4aab4237e33d2aeb87e9c8a8c382c41374fcd1a",
+    "users": 18442,
+    "codebook_size": 512,
+    "catalogue_items": 2783638,
+    "source_revision": "3ee6b54390b6356c4f98e0d55c7e09b08edaafd1"
+  },
+  "continuation": {
+    "parents": [
+      {
+        "epoch": 50,
+        "parent": {
+          "kernel": "carasik/rhpr-d4-kuai-history-matched",
+          "git_sha": "76fe7b505b6c1738cd0ff366b971cdfd68708679",
+          "files": {
+            "run-manifest.json": {
+              "size_bytes": 5693,
+              "sha256": "22345fac4ad970e46947c4ef8e71fa75b5a67845573b1adffb19a96af2d6f20a"
+            },
+            "suite-results.json": {
+              "size_bytes": 6478,
+              "sha256": "208c538aadf936de68ffcc8ce353c3d882b486d50f9b3e57a9d84381d3d6f0f9"
+            },
+            "trials/kuai_n512_sa_101/training-selection.json": {
+              "size_bytes": 939,
+              "sha256": "c4ae13099b0fd86e56a5a02a125310b9f349d03c0245018d93772440297440ec"
+            },
+            "trials/kuai_n512_sa_101/training-curves.json": {
+              "size_bytes": 20725,
+              "sha256": "2cf69c47fa244728c47f2e6c669ae255e60feebb6a21c0c333ef69b5a8c0ea7e"
+            },
+            "trials/kuai_n512_sa_101/generator-best.pt": {
+              "size_bytes": 15737729,
+              "sha256": "73e1363ea96408d1420bb57f460f0b50df21715dfa38fb81dcc1970fd268e739"
+            },
+            "trials/kuai_n512_sa_101/generator-last.pt": {
+              "size_bytes": 47212471,
+              "sha256": "021a4c5829980d1085e52c415132bfce6b064256da1f2955eb0a7b27240b8fe2"
+            }
+          }
+        },
+        "trial_ids": [
+          "kuai_n512_sa_101"
+        ]
+      },
+      {
+        "epoch": 42,
+        "parent": {
+          "kernel": "carasik/rhpr-d4-kuai-history-matched",
+          "git_sha": "76fe7b505b6c1738cd0ff366b971cdfd68708679",
+          "files": {
+            "run-manifest.json": {
+              "size_bytes": 5693,
+              "sha256": "22345fac4ad970e46947c4ef8e71fa75b5a67845573b1adffb19a96af2d6f20a"
+            },
+            "suite-results.json": {
+              "size_bytes": 6478,
+              "sha256": "208c538aadf936de68ffcc8ce353c3d882b486d50f9b3e57a9d84381d3d6f0f9"
+            },
+            "trials/kuai_n768_sa_101/training-selection.json": {
+              "size_bytes": 940,
+              "sha256": "caf2b5bc4af173fb522c6777f2305bc91d512bc3b857f2c53c1eac15d3e556a3"
+            },
+            "trials/kuai_n768_sa_101/training-curves.json": {
+              "size_bytes": 17423,
+              "sha256": "29d4f3780e4157d84dd67f4473d66286addabcf982a7ca673a3a153c99d7ea63"
+            },
+            "trials/kuai_n768_sa_101/generator-best.pt": {
+              "size_bytes": 15737729,
+              "sha256": "b8b404d1dc30c75ee91f7429c326a565fa7dd5234531386da315d47e78d73965"
+            },
+            "trials/kuai_n768_sa_101/generator-last.pt": {
+              "size_bytes": 47212471,
+              "sha256": "249ac01a251ffa7cda617904ede9b5efcf3ca714a06042d4b7603ddf5f9517c2"
+            }
+          }
+        },
+        "trial_ids": [
+          "kuai_n768_sa_101"
+        ]
+      },
+      {
+        "epoch": 58,
+        "parent": {
+          "kernel": "carasik/rhpr-d4-kuai-history-matched",
+          "git_sha": "76fe7b505b6c1738cd0ff366b971cdfd68708679",
+          "files": {
+            "run-manifest.json": {
+              "size_bytes": 5693,
+              "sha256": "22345fac4ad970e46947c4ef8e71fa75b5a67845573b1adffb19a96af2d6f20a"
+            },
+            "suite-results.json": {
+              "size_bytes": 6478,
+              "sha256": "208c538aadf936de68ffcc8ce353c3d882b486d50f9b3e57a9d84381d3d6f0f9"
+            },
+            "trials/kuai_n512_swa_101/training-selection.json": {
+              "size_bytes": 943,
+              "sha256": "30f05b683cc41cf5053081d359f0e6c5eb7b9007d92fad669493608e1fe9599c"
+            },
+            "trials/kuai_n512_swa_101/training-curves.json": {
+              "size_bytes": 23418,
+              "sha256": "8247904a840193c831508ff8eca0b2ff34f25e23249a7c28bed727f2de6253e9"
+            },
+            "trials/kuai_n512_swa_101/generator-best.pt": {
+              "size_bytes": 15737729,
+              "sha256": "79f7ab7ed079e6d17707768974e06327ba56b72a46dea2ae50847912c3dd8d1f"
+            },
+            "trials/kuai_n512_swa_101/generator-last.pt": {
+              "size_bytes": 47212407,
+              "sha256": "f1fc96ccffe401b035f62503917fa44024fb59e73344efab49972dfe93347db3"
+            }
+          }
+        },
+        "trial_ids": [
+          "kuai_n512_swa_101"
+        ]
+      }
+    ]
+  }
+}

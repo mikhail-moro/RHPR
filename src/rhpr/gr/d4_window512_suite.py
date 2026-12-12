@@ -147,7 +147,10 @@ def fit(trial, cases, index, width, plan, output):
         source_curves = json.loads((resume_from/'training-curves.json').read_text())
         previous_validations = [row['epoch'] for row in source_curves if 'validation' in row]
         resumed_from_epoch = checkpoint['epoch']
-        if not previous_validations or previous_validations[-1] != resumed_from_epoch:
+        if long_history:
+            source_selection = json.loads((resume_from/'training-selection.json').read_text())
+            validate_method_schedule(config['training'], source_selection, source_curves, allow_time_budget=True)
+        elif not previous_validations or previous_validations[-1] != resumed_from_epoch:
             raise ValueError('The source checkpoint must end at its registered validation epoch')
     selection = _train_generator(model,None,index,config,output,'cuda:0',
                                  example_builder=lambda _, unused, split: cases[split],
@@ -157,6 +160,8 @@ def fit(trial, cases, index, width, plan, output):
     training = config['training']
     if config.get('method_grid') or long_history:
         validate_method_schedule(training, selection, curves, allow_time_budget=bool(long_history))
+        if checkpoint and selection['resumed_from_epoch'] != resumed_from_epoch:
+            raise RuntimeError('The resumed epoch differs from the registered source')
     elif resume_from is None:
         if selection['training_epochs'] != 10 or selection['validation_checks'] != 1:
             raise RuntimeError('Expected exactly ten full epochs and one quality validation')
@@ -258,7 +263,10 @@ def resolve_checkpoints(continuation, trials):
             directory = root/'trials'/trial_id
             if epoch != previous['training']['max_epochs']:
                 selection = json.loads((directory/'training-selection.json').read_text())
-                if selection['training_epochs'] != epoch or selection['stopping_reason'] != 'early_stopping':
+                reasons = {'early_stopping'}
+                if previous.get('history_length_sweep') and 'history_tokens' in requested[trial_id]:
+                    reasons.add('time_budget')
+                if selection['training_epochs'] != epoch or selection['stopping_reason'] not in reasons:
                     raise ValueError(f'The continuation must use the actual stopping epoch for {trial_id}')
             for name in ('generator-best.pt', 'generator-last.pt'):
                 path = directory/name
@@ -534,7 +542,11 @@ def run(config, output):
     routes = {(t['dataset'], t['seed'], t['window'], t['history_tokens']) if long_history
               else (t['dataset'], t['seed'], t['window'], t['method']) if methods
               else (t['dataset'], t['seed'], t['window']) for t in config['trials']}
-    if len(routes) != len(config['trials']) or (expected is not None and routes != expected):
+    if long_history and continuation:
+        valid_routes = bool(routes) and routes <= expected
+    else:
+        valid_routes = expected is None or routes == expected
+    if len(routes) != len(config['trials']) or not valid_routes:
         raise ValueError('Unexpected attention routes, seeds or datasets')
     checkpoints = resolve_checkpoints(continuation, config['trials']) if continuation else {}
     source=prepare_window_runtime(config,output)
