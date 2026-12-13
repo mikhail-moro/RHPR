@@ -112,6 +112,7 @@ def fit(trial, cases, index, width, plan, output):
     config = deepcopy(plan['config'])
     config['seed'] = trial['seed']
     long_history = config.get('history_length_sweep')
+    extended_trial = long_history and 'history_tokens' in trial
     history_items = trial.get('history_tokens', 512) // index.sid_length
     if long_history:
         cases = {split: (prefix[:, -(history_items - (7 if split == 'train' else 0)):], users, targets)
@@ -122,6 +123,9 @@ def fit(trial, cases, index, width, plan, output):
     config['data'] = {'history_items': history_items}
     config['generator']['codebook_size'] = width
     config['attention_route'] = trial
+    checkpoint = plan.get('checkpoints', {}).get(trial['id'])
+    if checkpoint:
+        config['training'].update(checkpoint.get('schedule', {}))
     model = build_full_decoder(index.sids, config['generator'], trial['seed'], plan['source'])
     initial = state_digest(model.state_dict())
     method = trial.get('method', 'token')
@@ -141,13 +145,12 @@ def fit(trial, cases, index, width, plan, output):
         torch.testing.assert_close(shared_ids, legacy_ids, rtol=0, atol=0)
         torch.testing.assert_close(shared_scores, legacy_scores, rtol=1e-4, atol=0)
     _event('d4_shared_beam_cache_verified', trial=trial['id'], samples=len(sample['input_ids']))
-    checkpoint = plan.get('checkpoints', {}).get(trial['id'])
     resume_from = Path(checkpoint['directory']) if checkpoint else None
     if checkpoint:
         source_curves = json.loads((resume_from/'training-curves.json').read_text())
         previous_validations = [row['epoch'] for row in source_curves if 'validation' in row]
         resumed_from_epoch = checkpoint['epoch']
-        if long_history:
+        if extended_trial:
             source_selection = json.loads((resume_from/'training-selection.json').read_text())
             validate_method_schedule(config['training'], source_selection, source_curves, allow_time_budget=True)
         elif not previous_validations or previous_validations[-1] != resumed_from_epoch:
@@ -158,8 +161,8 @@ def fit(trial, cases, index, width, plan, output):
                                  loss_fn=partial(train_loss, window=trial['window'], tiled=trial['tiled_train'], method=method))
     curves = json.loads((output/'training-curves.json').read_text())
     training = config['training']
-    if config.get('method_grid') or long_history:
-        validate_method_schedule(training, selection, curves, allow_time_budget=bool(long_history))
+    if config.get('method_grid') or extended_trial:
+        validate_method_schedule(training, selection, curves, allow_time_budget=bool(extended_trial or checkpoint))
         if checkpoint and selection['resumed_from_epoch'] != resumed_from_epoch:
             raise RuntimeError('The resumed epoch differs from the registered source')
     elif resume_from is None:
@@ -170,10 +173,12 @@ def fit(trial, cases, index, width, plan, output):
         validation_epochs = [row['epoch'] for row in curves if 'validation' in row]
         interval = training['validation_interval']
         expected_validation = previous_validations + list(range(resumed_from_epoch + interval, last + 1, interval))
+        budget_exit = long_history and selection['stopping_reason'] == 'time_budget'
         if (selection['resumed_from_epoch'] != resumed_from_epoch
                 or not training['min_epochs'] <= last <= training['max_epochs']
-                or selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
-                or validation_epochs != expected_validation or validation_epochs[-1] != last):
+                or validation_epochs != expected_validation
+                or (not budget_exit and (selection['stopping_reason'] not in ('epoch_limit', 'early_stopping')
+                                         or validation_epochs[-1] != last))):
             raise RuntimeError('The plateau continuation did not follow its registered epoch and validation schedule')
     if resume_from is not None or config.get('method_grid') or long_history:
         test, ids, scores = _evaluate(
@@ -273,6 +278,12 @@ def resolve_checkpoints(continuation, trials):
                 if not path.is_file() or path.stat().st_size < 1_000_000:
                     raise FileNotFoundError(f'Missing training state for {trial_id}: {name}')
             checkpoints[trial_id] = dict(directory=str(directory), epoch=epoch)
+            if continuation.get('keep_source_schedule'):
+                source_training = previous['training']
+                checkpoints[trial_id]['schedule'] = {
+                    name: source_training[name] for name in ('min_epochs', 'validation_interval', 'patience_epochs')
+                    if name in source_training
+                }
     if checkpoints.keys() != requested.keys():
         raise ValueError('Every resumed trial must have exactly one checkpoint source')
     return checkpoints
@@ -539,11 +550,12 @@ def run(config, output):
         kuai = resolve_dataset_directory(config['kuai']['path'])/'kuai-window512.npz'
         if file_sha256(kuai)!=config['kuai']['sha256']:
             raise ValueError('KuaiRecV2 prepared cases differ from the pinned bytes')
-    routes = {(t['dataset'], t['seed'], t['window'], t['history_tokens']) if long_history
+    routes = {(t['dataset'], t['seed'], t['window'], t.get('history_tokens')) if long_history
               else (t['dataset'], t['seed'], t['window'], t['method']) if methods
               else (t['dataset'], t['seed'], t['window']) for t in config['trials']}
     if long_history and continuation:
-        valid_routes = bool(routes) and routes <= expected
+        valid_routes = (bool(routes) and all(route[0] in datasets for route in routes)
+                        and {route for route in routes if route[-1] is not None} <= expected)
     else:
         valid_routes = expected is None or routes == expected
     if len(routes) != len(config['trials']) or not valid_routes:
