@@ -234,8 +234,144 @@
         "epoch": 30,
         "parent": {
           "dataset_path": "/kaggle/input/datasets/carasik/rhpr-d4-w16-resume-state",
-          "archive_name": "w16-state.zip",
-          "sha256": "a17ecf22bd69acaa797e0909a64397bd16f9ee64442f9db14ec393cf37ce5d58"
+          "files": {
+            "source-config.json": {
+              "size_bytes": 4991,
+              "sha256": "4313ee916b90fe8cc6c151be51ac2e32099ca725eee8579115fb0e79980a01af"
+            },
+            "suite-results.json": {
+              "size_bytes": 8339,
+              "sha256": "f63e3d5cc6fa57893c8eeab9c175a8c0f8bbf9a48d064c570de1c39d69e4c958"
+            },
+            "trials/kuai_conv_w16_101/generator-last.pt": {
+              "size_bytes": 47659571,
+              "sha256": "8ed2de3b8166c4589b1eacbd412bcc4e5393deff14e94128996c682b3dff41b8"
+            },
+            "trials/kuai_conv_w16_101/generator-best.pt": {
+              "size_bytes": 15887309,
+              "sha256": "dbf37439b5c49ddc7a86daaee143a7dd1c571f0fc97c9a730e895ce569cdf661"
+            },
+            "trials/kuai_conv_w16_101/training-curves.json": {
+              "size_bytes": 12921,
+              "sha256": "01c52f4d618ec8b7a7e9d19c8a3cc704e3da0b542f7369e3bedef2235cd44c31"
+            },
+            "trials/kuai_conv_w16_101/training-selection.json": {
+              "size_bytes": 940,
+              "sha256": "c03f513e8992ee929c300b771f7aa1282af8612b00da3d0187c9cb897709dcaf"
+            },
+            "trials/kuai_conv_w16_202/generator-last.pt": {
+              "size_bytes": 47659571,
+              "sha256": "a4cb1ec1e19c058410c5efc3d1ed2013fc9c04db92df646b208f08efdce926d7"
+            },
+            "trials/kuai_conv_w16_202/generator-best.pt": {
+              "size_bytes": 15887309,
+              "sha256": "81b0eeecd4ae46373c5ddc28788334218e14c2b8b73b7a3dcf1d93f26d99342a"
+            },
+            "trials/kuai_conv_w16_202/training-curves.json": {
+              "size_bytes": 12937,
+              "sha256": "be5829a2093182ede20673d34406f5e672ed8fb4abf8200d578728dcc839e142"
+            },
+            "trials/kuai_conv_w16_202/training-selection.json": {
+              "size_bytes": 940,
+              "sha256": "8997c663dd39ad044a13e5d642b0ef09c5901ff6e42a338c10e22d6207cedc8a"
+            },
+            "trials/kuai_sid_w16_101/generator-last.pt": {
+              "size_bytes": 47213367,
+              "sha256": "2af5ee484cef27aaa13b44342effd7da8ceccdd89b9b2235dccc7309875b069e"
+            },
+            "trials/kuai_sid_w16_101/generator-best.pt": {
+              "size_bytes": 15738625,
+              "sha256": "f8b72d5b16d5d0f3212aaa991ff636975c4d42592e84dfe813d5d23f146cb026"
+            },
+            "trials/kuai_sid_w16_101/training-curves.json": {
+              "size_bytes": 12868,
+              "sha256": "07afabf3f7392bfee56f927a2fb57d380067a8e7003b4310f20d5f6bb43a5794"
+            },
+            "trials/kuai_sid_w16_101/training-selection.json": {
+              "size_bytes": 940,
+              "sha256": "79ee397ddfcffa310666d0e92b5040469bef1745e545817f8fa7119add7e4de6"
+            },
+            "trials/kuai_sid_w16_202/generator-last.pt": {
+              "size_bytes": 47213367,
+              "sha256": "56137938aaf882f0874fef41cfe0cf7a53a29a62a2943de15fb4c1450e1b186e"
+            },
+            "trials/kuai_sid_w16_202/generator-best.pt": {
+              "size_bytes": 15738625,
+              "sha256": "51e932e4bb7d411a8287c325ec1e7687e8e5872745326c9e58dbfb3acf0c9904"
+            },
+            "trials/kuai_sid_w16_202/training-curves.json": {
+              "size_bytes": 12882,
+              "sha256": "e08e396d6d3fcd6f9c8f697ddbb05a6714a74adea66f7ade24a5dc7e78d0bd32"
+            },
+            "trials/kuai_sid_w16_202/training-selection.json": {
+              "size_bytes": 936,
+              "sha256": "37f3da8b0e5f0c629696ed3dc2d3d979ce81f12efe34c6901ad5db57e5839c38"
+            },
+            "trials/yambda_conv_w16_101/generator-last.pt": {
+              "size_bytes": 38217379,
+              "sha256": "bc7ca6ef384b93aa223dc2f4fdd0a697e3f9a7281ceb79f7a4055d3b39e17fff"
+            },
+            "trials/yambda_conv_w16_101/generator-best.pt": {
+              "size_bytes": 12740093,
+              "sha256": "3a62abe0e0ec85b0685ee44abc85ecb9f8a9116a793d4906609eca5dcb6fb559"
+            },
+            "trials/yambda_conv_w16_101/training-curves.json": {
+              "size_bytes": 12930,
+              "sha256": "2f59dd8277d5e2ee9fec9cd362f83ff4eeee1a4a478f7e007f9d85299a498611"
+            },
+            "trials/yambda_conv_w16_101/training-selection.json": {
+              "size_bytes": 937,
+              "sha256": "24d618d8d831b041ca682efbba1776d487cfb3155020f6ba2d04e51b64229381"
+            },
+            "trials/yambda_conv_w16_202/generator-last.pt": {
+              "size_bytes": 38217379,
+              "sha256": "22cde0b7e5fdc8437e58cec7eb19b2cbdafae19fb8fd2046f5ff948154edc026"
+            },
+            "trials/yambda_conv_w16_202/generator-best.pt": {
+              "size_bytes": 12740093,
+              "sha256": "9db639c17eb746a08678b25f2c9b82858e80efa0c7843d15e5c063015927e410"
+            },
+            "trials/yambda_conv_w16_202/training-curves.json": {
+              "size_bytes": 12939,
+              "sha256": "71d13dc0bd837e3a48ab73a21d41da282b5550d59c7c0d9cc16427000021e95e"
+            },
+            "trials/yambda_conv_w16_202/training-selection.json": {
+              "size_bytes": 936,
+              "sha256": "4f6f5db81ccbd8da2c1b8cf8af1d4c7d9ca0c7a14d8d0a8da15a951d0581d845"
+            },
+            "trials/yambda_sid_w16_101/generator-last.pt": {
+              "size_bytes": 37771175,
+              "sha256": "51b278670c2087f6b255fa2ba0e4e0e3c8e53c06f39a8440620fb82ff70c41a2"
+            },
+            "trials/yambda_sid_w16_101/generator-best.pt": {
+              "size_bytes": 12591409,
+              "sha256": "be710592229799b5c4f4ca208b731af2d6de5fdca743ddd4867c8fff30232923"
+            },
+            "trials/yambda_sid_w16_101/training-curves.json": {
+              "size_bytes": 12923,
+              "sha256": "9dc49d2f6b26aaf5047e7366073faa34ac3c871353e1af15763e3ea0cb3aa829"
+            },
+            "trials/yambda_sid_w16_101/training-selection.json": {
+              "size_bytes": 930,
+              "sha256": "c42d5c23984975f2823495512553b2ae882bc2b852d109088aefe2c5c2b69035"
+            },
+            "trials/yambda_sid_w16_202/generator-last.pt": {
+              "size_bytes": 37771175,
+              "sha256": "053aa9b86215eb1de8d19ed5f380fd4be71ded4663c88e0353875f37d8ee695e"
+            },
+            "trials/yambda_sid_w16_202/generator-best.pt": {
+              "size_bytes": 12591409,
+              "sha256": "60ce974ccb1ab7e0673b0dc07c2ab9570fcf791a60208c1e17b5ac22f225c256"
+            },
+            "trials/yambda_sid_w16_202/training-curves.json": {
+              "size_bytes": 12913,
+              "sha256": "3e0b87a798d61f7ee864738ece7aea8d78d814246a41ddc52ebae1a6d65488e3"
+            },
+            "trials/yambda_sid_w16_202/training-selection.json": {
+              "size_bytes": 933,
+              "sha256": "19ec5be15f240503c0466c89e0aa6a17d6eced15a245bbe3ba40074c7402aed6"
+            }
+          }
         },
         "trial_ids": [
           "yambda_sid_w16_101",
