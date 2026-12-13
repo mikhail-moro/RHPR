@@ -126,6 +126,8 @@ def fit(trial, cases, index, width, plan, output):
     checkpoint = plan.get('checkpoints', {}).get(trial['id'])
     if checkpoint:
         config['training'].update(checkpoint.get('schedule', {}))
+        if time_limits := config['continuation'].get('trial_time_limits_seconds'):
+            config['training']['max_seconds'] = time_limits[trial['id']]
     model = build_full_decoder(index.sids, config['generator'], trial['seed'], plan['source'])
     initial = state_digest(model.state_dict())
     method = trial.get('method', 'token')
@@ -249,15 +251,41 @@ def run_worker(plan, slot):
         torch.cuda.empty_cache()
 
 
-def resolve_checkpoints(continuation, trials):
+def archived_checkpoints(parent, trial_ids, scratch):
+    from zipfile import ZipFile
+    from rhpr.offline_runtime import resolve_dataset_directory
+
+    if scratch is None or any(not name.replace('_', '').isalnum() for name in trial_ids):
+        raise ValueError('Archived continuation requires a scratch directory and valid trial IDs')
+    archive_path = resolve_dataset_directory(parent['dataset_path']) / parent['archive_name']
+    if file_sha256(archive_path) != parent['sha256']:
+        raise ValueError('Archived continuation does not match the pinned bytes')
+    expected = {'source-config.json', 'suite-results.json'}
+    expected.update(f'trials/{name}/{file}' for name in trial_ids for file in (
+        'generator-best.pt', 'generator-last.pt', 'training-curves.json', 'training-selection.json'))
+    root = Path(scratch) / 'archived-checkpoints'
+    with ZipFile(archive_path) as source:
+        entries = source.namelist()
+        if len(entries) != len(expected) or set(entries) != expected:
+            raise ValueError('Archived continuation has unexpected entries')
+        source.extractall(root)
+    return root
+
+
+def resolve_checkpoints(continuation, trials, *, scratch=None):
     from rhpr.gr.pair_test import locate_parent
 
     requested = {trial['id']: trial for trial in trials}
     parents = continuation.get('parents', [{**continuation, 'trial_ids': list(requested)}])
     checkpoints = {}
     for spec in parents:
-        root = locate_parent(spec['parent'])
-        previous = json.loads((root/'run-manifest.json').read_text())['config']
+        parent = spec['parent']
+        if 'dataset_path' in parent:
+            root = archived_checkpoints(parent, spec['trial_ids'], scratch)
+            previous = json.loads((root/'source-config.json').read_text())
+        else:
+            root = locate_parent(parent)
+            previous = json.loads((root/'run-manifest.json').read_text())['config']
         previous_trials = {trial['id']: trial for trial in previous['trials']}
         epoch = spec['epoch']
         for trial_id in spec['trial_ids']:
@@ -560,7 +588,13 @@ def run(config, output):
         valid_routes = expected is None or routes == expected
     if len(routes) != len(config['trials']) or not valid_routes:
         raise ValueError('Unexpected attention routes, seeds or datasets')
-    checkpoints = resolve_checkpoints(continuation, config['trials']) if continuation else {}
+    checkpoints = {}
+    if continuation:
+        limits = continuation.get('trial_time_limits_seconds')
+        if limits is not None and (limits.keys() != {trial['id'] for trial in config['trials']}
+                                   or any(type(value) is not int or value <= 0 for value in limits.values())):
+            raise ValueError('Continuation time limits must cover each trial with positive seconds')
+        checkpoints = resolve_checkpoints(continuation, config['trials'], scratch=config['resources']['scratch_path'])
     source=prepare_window_runtime(config,output)
     latency_profile = config.get('latency_profile')
     cache_profile_only = latency_profile and latency_profile.get('profile_only', False)
@@ -596,7 +630,8 @@ def run(config, output):
     else:
         (output/'workers').mkdir()
         summary=launch_workers(plan_path,worker_module='rhpr.gr.d4_window512_suite',event_prefix='d4_window512_quality')
-    if methods:
+    profile_methods = methods and methods.get('profile_after_training', True)
+    if profile_methods:
         from rhpr.gr.study_parallel import worker_environment
 
         subprocess.run([sys.executable, '-u', '-m', 'rhpr.gr.d4_window512_suite',
@@ -620,7 +655,7 @@ def run(config, output):
         timings = json.loads((output / 'history-length-generation.json').read_text())
         results.update({f'{route}_{metric}': row[metric] for route, row in timings.items()
                         for metric in ('wall_p50_ms', 'wall_p95_ms', 'extra_peak_bytes')})
-    if methods:
+    if profile_methods:
         profile = json.loads((output/'method-prefill.json').read_text())
         results.update({f'{dataset}_b{batch}_{method}_prefill_{metric}': row[metric]
                         for dataset, entry in profile['datasets'].items()
