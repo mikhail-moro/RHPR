@@ -44,7 +44,7 @@ class YambdaPrefillTest(unittest.TestCase):
             return (codes + torch.arange(codes.shape[-1]) % levels * width).masked_fill(~observed.bool(), 0)
 
         model = SimpleNamespace(decoder=Decoder().eval(), _add_repeating_offset_to_rows=offsets,
-                                get_embedding_table=lambda _: embeddings, num_embeddings_per_hierarchy=9,
+                                get_embedding_table=lambda _: embeddings, num_embeddings_per_hierarchy=9, num_hierarchies=4,
                                 user_embedding=nn.Embedding(6, 8), training=False)
         ids = torch.arange(40).view(1, -1).repeat(2, 1) % 9
         ids[1, :4] = -1

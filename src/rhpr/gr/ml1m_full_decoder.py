@@ -63,7 +63,8 @@ def full_decoder_loss(model, batch, mask_builder=None):
 
 
 def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, history_prefill=None,
-                  item_history_cache=None, generation_readout=None, *, shared_beam_cache=False, reorder_probe=None):
+                  item_history_cache=None, generation_readout=None, *, shared_beam_cache=False, reorder_probe=None,
+                  stage_probe=None):
     import torch
 
     if shared_beam_cache and (model.training or torch.is_grad_enabled() or mask_builder is not None
@@ -85,10 +86,14 @@ def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, 
                                       use_cache=True, past_key_values=None)
     else:
         hidden, cache = history_prefill(model, tape, mask)
+    if stage_probe:
+        stage_probe('prefill')
     batch_size = len(input_ids)
     beam = model.top_k_for_generation
     ids, scores, _ = model._beam_search_one_step(
         model.decoder.decoder_mlp[0](hidden[:, -1]), None, None, None, 0, batch_size)
+    if stage_probe:
+        stage_probe('first_selection')
     if shared_beam_cache:
         from rhpr.gr.shared_beam_cache import SharedBeamCache
 
@@ -98,6 +103,8 @@ def generate_next(model, attention_mask, input_ids, user_id, mask_builder=None, 
     if not shared_beam_cache:
         cache.reorder_cache(torch.arange(batch_size, device=input_ids.device).repeat_interleave(beam))
         mask = mask.repeat_interleave(beam, dim=0)
+    if stage_probe:
+        stage_probe('cache_setup')
     embedding = model.get_embedding_table('decoder')
     for level in range(1, model.num_hierarchies):
         last_code = ids[:, :, -1].reshape(-1, 1) + (level - 1) * model.num_embeddings_per_hierarchy

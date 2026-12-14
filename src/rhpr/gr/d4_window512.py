@@ -100,7 +100,7 @@ def with_peak_memory(calls, timings, device):
     return timings
 
 
-def generate_without_cache(model, observed, codes, users, *, window):
+def generate_without_cache(model, observed, codes, users, *, window, recompute=None, stage_probe=None):
     """Recompute every surviving beam with the same logical attention mask."""
     tape, mask = embed_prefix(model, codes, observed, users)
     batch_size, history_length, _ = tape.shape
@@ -119,15 +119,22 @@ def generate_without_cache(model, observed, codes, users, *, window):
             observed = torch.nn.functional.pad(mask, (0, level), value=1)
         else:
             inputs, observed = tape, mask
-        route = observed
-        if window is not None:
-            positions = torch.arange(inputs.shape[1], device=codes.device)
-            lag = positions[:, None] - positions
-            allowed = (lag >= 0) & ((lag < window) | (positions[:, None] >= first_readout))
-            route = allowed & observed[:, None, None, :].bool()
-        hidden = model.decoder(sequence_embedding=inputs, attention_mask=route, encoder_output=None,
-                               encoder_attention_mask=None, use_cache=False, past_key_values=None)
+        if recompute is not None:
+            hidden = recompute(model, inputs, observed, first_readout, window)
+        else:
+            route = observed
+            if window is not None:
+                positions = torch.arange(inputs.shape[1], device=codes.device)
+                lag = positions[:, None] - positions
+                allowed = (lag >= 0) & ((lag < window) | (positions[:, None] >= first_readout))
+                route = allowed & observed[:, None, None, :].bool()
+            hidden = model.decoder(sequence_embedding=inputs, attention_mask=route, encoder_output=None,
+                                   encoder_attention_mask=None, use_cache=False, past_key_values=None)
+        if stage_probe and level == 0:
+            stage_probe('prefill')
         ids, scores, _ = model._beam_search_one_step(head(hidden[:, -1]), ids, scores, None, level, batch_size)
+        if stage_probe and level == 0:
+            stage_probe('first_selection')
     return ids, scores
 
 

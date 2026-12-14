@@ -67,7 +67,11 @@ def dataset_input(name, plan):
         validate_split(cases,sids,config['kuai']['users'],1,8)
         width = config['kuai']['codebook_size']
     if sweep := config.get('history_length_sweep'):
-        path = Path(plan['long_histories']) / f'{name}-long.npz'
+        root = Path(plan['long_histories'])
+        if name == 'kuai' and 'yambda_listens' in sweep:
+            from rhpr.offline_runtime import resolve_dataset_directory
+            root = resolve_dataset_directory(sweep['path'])
+        path = root / f'{name}-long.npz'
         with np.load(path, allow_pickle=False) as packed:
             extended = {split: example_arrays(packed, split) for split in SPLIT_NAMES}
         from rhpr.gr.movie_data import case_digest
@@ -325,6 +329,9 @@ def run_latency_profile(plan):
     check_worker({'execution': {**config['execution'], 'worker_devices': ['cuda:0'], 'kaggle_gpu': 'T4'}},
                  transformers.__version__)
     torch.set_num_threads(1)
+    if config['latency_profile'].get('cache_grid'):
+        from rhpr.gr.d4_cache_grid import run_grid
+        return run_grid(plan, dataset_input)
     trial = config['trials'][0]
     cases, index, width = dataset_input(trial['dataset'], plan)
     model = build_full_decoder(index.sids, {**config['generator'], 'codebook_size': width}, trial['seed'], plan['source']).cuda()
@@ -507,6 +514,7 @@ def run(config, output):
     sweep = config.get('item_window_sweep')
     methods = config.get('method_grid')
     long_history = config.get('history_length_sweep')
+    cache_grid = config.get('latency_profile', {}).get('cache_grid')
     long_histories = None
     if long_history:
         levels = {'yambda': 4, 'kuai': 8}
@@ -514,7 +522,7 @@ def run(config, output):
         lengths, seeds = long_history['history_tokens'], long_history['seeds']
         profile_lengths = long_history.get('profile_history_tokens', (512, 1024, 2048))
         if (not datasets or set(datasets) - levels.keys()
-                or set(long_history['dataset_training']) != set(datasets)
+                or (not cache_grid and set(long_history['dataset_training']) != set(datasets))
                 or not lengths or not seeds or not set(lengths) <= {512, 768, 1024, 2048}
                 or not profile_lengths or not set(profile_lengths) <= {512, 768, 1024, 2048}):
             raise ValueError('Expected paired Yambda and KuaiRecV2 long-history trials')
@@ -617,6 +625,9 @@ def run(config, output):
                        env=worker_environment(config, {'device': 'cuda:0'}), check=True)
         if cache_profile_only:
             report = json.loads((output/'inference-latency.json').read_text())
+            if cache_grid:
+                return {f'{route}_{metric}': value for route, row in report['results'].items()
+                        for metric, value in row.items() if isinstance(value, (str, float, int))}
             return {f'b{batch}_{stage}_{route}_{metric}': values[metric]
                     for batch, stages in report['timings'].items()
                     for stage, routes in stages.items()

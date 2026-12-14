@@ -107,6 +107,7 @@ class FullHistoryDecoderTest(unittest.TestCase):
         import numpy as np
         import torch
 
+        from rhpr.gr.d4_cache_grid import recompute_prefix
         from rhpr.gr.d4_window512 import enable_history_conv, eval_prefill, generate_without_cache, synthetic_catalogue
         from rhpr.gr.experiment import _model_batch
         from rhpr.gr.ml1m_full_decoder import build_full_decoder, generate_next
@@ -131,6 +132,9 @@ class FullHistoryDecoderTest(unittest.TestCase):
                     uncached_ids, uncached_scores = generate_without_cache(model, *args, window=window)
                     torch.testing.assert_close(uncached_ids, expected_ids, rtol=0, atol=0)
                     torch.testing.assert_close(uncached_scores, expected_scores, rtol=1e-4, atol=0)
+                    rebuilt = generate_without_cache(model, *args, window=window, recompute=recompute_prefix)
+                    torch.testing.assert_close(rebuilt[0], expected_ids, rtol=0, atol=0)
+                    torch.testing.assert_close(rebuilt[1], expected_scores, rtol=1e-4, atol=0)
             enable_history_conv(model, levels * 2)
             for method in ('sid', 'conv'):
                 with self.subTest(levels=levels, method=method), torch.inference_mode():

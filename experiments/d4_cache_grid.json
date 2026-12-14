@@ -1,0 +1,400 @@
+{
+  "kind": "gr_d4_window512_quality",
+  "seed": 101,
+  "runtime": {
+    "kind": "gr",
+    "manifest_sha256": "772c6a50358d85c818f1777f34ff1eb19c8b0cc3254c42abd96190267d2adfc7",
+    "requirements_sha256": "a8ddc2ecd3b3a13f4d1aaa04adb29ca7475dd21aca170899d42933557984dde3",
+    "target_python_minor": "3.13",
+    "target_site": "/kaggle/temp/rhpr-gr-site",
+    "wheel_path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0/wheels"
+  },
+  "resources": {
+    "grid_revision": "2fe3475b2d369580234093f35d52b1a2f54d0472",
+    "manifest_sha256": "eca36a394d586fe489aa56aa453626f418689e2f5732a0af98547505f590dba0",
+    "path": "/kaggle/input/datasets/carasik/rhpr-gr-beauty-phase0",
+    "scratch_path": "/kaggle/temp/rhpr-cache-grid"
+  },
+  "modern_runtime": {
+    "manifest_sha256": "18f4688aab798d792d9204d1c018d8aba7da80bc97f5aadcdd181b34f6f0b9f6",
+    "path": "/kaggle/input/datasets/carasik/rhpr-t5-sdpa-runtime"
+  },
+  "generator": {
+    "attn_implementation": "sdpa",
+    "beam_width": 20,
+    "codebook_size": 256,
+    "d_ff": 1024,
+    "d_kv": 64,
+    "d_model": 128,
+    "decoder_layers": 4,
+    "dropout": 0.1,
+    "encoder_layers": 4,
+    "kind": "grid_encoder_decoder",
+    "mlp_layers": null,
+    "num_heads": 12,
+    "num_user_bins": 2000,
+    "separator_token": false,
+    "should_check_prefix": false
+  },
+  "yambda": {
+    "files": {
+      "frozen-indexes/items-42.npy": {
+        "sha256": "0c622f86540a7e31a54f815d14ce1d5616a0f0dbf67ed72573cb8debf9ddd942",
+        "size_bytes": 26221952
+      },
+      "prepared-cases/anchors.npz": {
+        "sha256": "e5d62e6f0d7d2474917eabbbf56956f6d3a0ea736cd9302e4fa89ada04865749",
+        "size_bytes": 294826
+      },
+      "prepared-cases/source-item-ids.npy": {
+        "sha256": "34fbb01609114a4f9052aa6bd6ec142fb56975e1a48d95b74a68823672a41563",
+        "size_bytes": 3277856
+      },
+      "prepared-cases/test-cases.npz": {
+        "sha256": "5d280ee94b9ff2eee05c89855fa27e6e91aa04e01329c80479f3d73368dc9a6c",
+        "size_bytes": 4802176
+      },
+      "prepared-cases/train-cases.npz": {
+        "sha256": "369382d3eb9305c3c0d59ed0eeea39f420f6f26911a4c54bd7b68f972313ef5d",
+        "size_bytes": 9603588
+      },
+      "prepared-cases/validation-cases.npz": {
+        "sha256": "cd5d4aa1d0bced68c20c03684ee2c569aef65ff352c225db2f555bd67b143006",
+        "size_bytes": 4802176
+      },
+      "run-manifest.json": {
+        "sha256": "28ce9d92caa07ae596e19a29cee83a2112551dbf503051030ab4bb92bca505aa",
+        "size_bytes": 6028
+      },
+      "trials/full_decoder_101/test-best-predictions.npz": {
+        "sha256": "644b78b7a6aabe5c3caf73b71037780b8ec8bb5da9b8e1b6d2dceb5ebd0f98c5",
+        "size_bytes": 1552436
+      },
+      "trials/full_decoder_101/trial-result.json": {
+        "sha256": "1eb892dc87fe6ec4a61e2288805dedbd4a3a7cc65ac2d231e3de4bd18ce5303a",
+        "size_bytes": 2263
+      }
+    },
+    "git_sha": "e5ad9a1a80640584125b92883c3a6aba225fbbe0",
+    "kernel": "carasik/rhpr-yambda-last16-d4-window16-recent128"
+  },
+  "name": "d4-cache-grid",
+  "kuai": {
+    "catalogue_items": 2783638,
+    "codebook_size": 512,
+    "path": "/kaggle/input/datasets/carasik/rhpr-kuairecv2-long-view-window512",
+    "sha256": "84239da72a26a9ff64dedbf3a4aab4237e33d2aeb87e9c8a8c382c41374fcd1a",
+    "source_revision": "3ee6b54390b6356c4f98e0d55c7e09b08edaafd1",
+    "users": 18442
+  },
+  "execution": {
+    "cpu_threads_per_worker": 1,
+    "worker_devices": [
+      "cuda:0"
+    ],
+    "kaggle_gpu": "T4"
+  },
+  "kaggle": {
+    "competition_sources": [],
+    "dataset_sources": [
+      "carasik/rhpr-gr-beauty-phase0",
+      "carasik/rhpr-t5-sdpa-runtime",
+      "carasik/rhpr-kuairecv2-long-view-window512",
+      "carasik/rhpr-kuairecv2-d4-long-histories",
+      "ploshkin/yambda"
+    ],
+    "kernel_sources": [
+      "carasik/rhpr-yambda-last16-d4-window16-recent128",
+      "carasik/rhpr-d4-kuai-history-1024-resume",
+      "carasik/rhpr-d4-kuai-history-512-768-resume",
+      "carasik/rhpr-d4-kuai-history-matched",
+      "carasik/rhpr-d4-yambda-history-1024-resume",
+      "carasik/rhpr-d4-yambda-history-512-768-resume",
+      "carasik/rhpr-d4-yambda-history-windows-capstone"
+    ],
+    "machine_shape": "NvidiaTeslaT4",
+    "model_sources": []
+  },
+  "history_length_sweep": {
+    "history_tokens": [
+      512,
+      768,
+      1024
+    ],
+    "seeds": [
+      101
+    ],
+    "case_sha256": {
+      "yambda": {
+        "test": "1b3b2ceae0540933adb53aea79d3313cea202305ce9ec9cb5217ec8aad6c0ac0",
+        "train": "15139f9dcf3e6d5552ba7b3134b142674151427ed65e99f3582465385e3622b5",
+        "validation": "713a7b78fb39494c354a173718e90d6ce32bc543160b8261c21a5d93950df971"
+      },
+      "kuai": {
+        "test": "9d69ddca489eb5bb63ff060d1e5f158095fde58b0a279f9e552545810d7c22e8",
+        "train": "d2b721773b8a6f8c4ff2ae5b32c2940e8477a79953204730257a2eeddb97de7a",
+        "validation": "35a8c63a527a683410ceafaafed1c72cee40fc1ac180c7fe28135410e33befb7"
+      }
+    },
+    "yambda_listens": {
+      "path": "/kaggle/input/datasets/ploshkin/yambda",
+      "sha256": "c07db8326739b23fd4fb0a25037304e78b2e916320ccf1b01dc904d2b1b376c7"
+    },
+    "path": "/kaggle/input/datasets/carasik/rhpr-kuairecv2-d4-long-histories"
+  },
+  "trials": [
+    {
+      "dataset": "kuai",
+      "history_tokens": 1024,
+      "id": "kuai_n1024_sa_101",
+      "seed": 101,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "kuai",
+      "history_tokens": 1024,
+      "id": "kuai_n1024_swa_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 32
+    },
+    {
+      "dataset": "kuai",
+      "history_tokens": 512,
+      "id": "kuai_n512_sa_101",
+      "seed": 101,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "kuai",
+      "history_tokens": 512,
+      "id": "kuai_n512_swa_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 32
+    },
+    {
+      "dataset": "kuai",
+      "history_tokens": 768,
+      "id": "kuai_n768_sa_101",
+      "seed": 101,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "kuai",
+      "history_tokens": 768,
+      "id": "kuai_n768_swa_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 32
+    },
+    {
+      "dataset": "yambda",
+      "history_tokens": 1024,
+      "id": "yambda_n1024_sa_101",
+      "seed": 101,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "yambda",
+      "history_tokens": 1024,
+      "id": "yambda_n1024_swa_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 16
+    },
+    {
+      "dataset": "yambda",
+      "history_tokens": 512,
+      "id": "yambda_n512_sa_101",
+      "seed": 101,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "yambda",
+      "history_tokens": 512,
+      "id": "yambda_n512_swa_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 16
+    },
+    {
+      "dataset": "yambda",
+      "history_tokens": 768,
+      "id": "yambda_n768_sa_101",
+      "seed": 101,
+      "tiled_eval": false,
+      "tiled_train": false,
+      "window": null
+    },
+    {
+      "dataset": "yambda",
+      "history_tokens": 768,
+      "id": "yambda_n768_swa_101",
+      "seed": 101,
+      "tiled_eval": true,
+      "tiled_train": true,
+      "window": 16
+    }
+  ],
+  "latency_profile": {
+    "profile_only": true,
+    "cache_grid": true,
+    "parents": [
+      {
+        "kernel": "carasik/rhpr-d4-kuai-history-1024-resume",
+        "git_sha": "3a4fc9abe2d9bc00359d6ca47eafb1cf73d5870e",
+        "files": {
+          "run-manifest.json": {
+            "size_bytes": 7877,
+            "sha256": "d29658e7da023d4ee8ae306dacf523e3fd93f90cc42c378eb173ea0e17284e16"
+          },
+          "suite-results.json": {
+            "size_bytes": 2584,
+            "sha256": "083775941b3d09c9012399e93466ae87dd6977e4b510a9424089887439ff42a9"
+          },
+          "trials/kuai_n1024_sa_101/generator-best.pt": {
+            "size_bytes": 15739457,
+            "sha256": "d77fe837b6977712da97616e64c29ed33752c091a876b62269543a6fe6d9174e"
+          },
+          "trials/kuai_n1024_swa_101/generator-best.pt": {
+            "size_bytes": 15739457,
+            "sha256": "a98f840c21526d0ae30422ca6b32db0e1fc237d5782ac8505ce3aa4851677fee"
+          }
+        }
+      },
+      {
+        "kernel": "carasik/rhpr-d4-kuai-history-512-768-resume",
+        "git_sha": "3a4fc9abe2d9bc00359d6ca47eafb1cf73d5870e",
+        "files": {
+          "run-manifest.json": {
+            "size_bytes": 9633,
+            "sha256": "b190cb5a84b2fd73a15d12747e2ce9296f17d99627ef212b43bef6ad5f938a9a"
+          },
+          "suite-results.json": {
+            "size_bytes": 3826,
+            "sha256": "1a63660eb99b439180a311f119ae34eb41fe3b4f93908672bb2eb14bcebcb9b0"
+          },
+          "trials/kuai_n512_sa_101/generator-best.pt": {
+            "size_bytes": 15737729,
+            "sha256": "73e1363ea96408d1420bb57f460f0b50df21715dfa38fb81dcc1970fd268e739"
+          },
+          "trials/kuai_n512_swa_101/generator-best.pt": {
+            "size_bytes": 15737729,
+            "sha256": "79f7ab7ed079e6d17707768974e06327ba56b72a46dea2ae50847912c3dd8d1f"
+          },
+          "trials/kuai_n768_sa_101/generator-best.pt": {
+            "size_bytes": 15740545,
+            "sha256": "7227e29d6dc1613030c64d44615a667eff98f37f04f76dead74053c81ad18eef"
+          }
+        }
+      },
+      {
+        "kernel": "carasik/rhpr-d4-kuai-history-matched",
+        "git_sha": "76fe7b505b6c1738cd0ff366b971cdfd68708679",
+        "files": {
+          "run-manifest.json": {
+            "size_bytes": 5693,
+            "sha256": "22345fac4ad970e46947c4ef8e71fa75b5a67845573b1adffb19a96af2d6f20a"
+          },
+          "suite-results.json": {
+            "size_bytes": 6478,
+            "sha256": "208c538aadf936de68ffcc8ce353c3d882b486d50f9b3e57a9d84381d3d6f0f9"
+          },
+          "trials/kuai_n768_swa_101/generator-best.pt": {
+            "size_bytes": 15737729,
+            "sha256": "bb443e92e56ea03e34a71412c6a5ebe1063ed510c485f3c0f995d4b266e7c897"
+          }
+        }
+      },
+      {
+        "kernel": "carasik/rhpr-d4-yambda-history-1024-resume",
+        "git_sha": "3a4fc9abe2d9bc00359d6ca47eafb1cf73d5870e",
+        "files": {
+          "run-manifest.json": {
+            "size_bytes": 9422,
+            "sha256": "1ee6f55ec2f10353dbcd7160d93d3507f3cced913f47faa511882b330d781c58"
+          },
+          "suite-results.json": {
+            "size_bytes": 2598,
+            "sha256": "57df954f1d6c672c89d5d430cb6ccf80f46b805391925facc8bd82e48685441f"
+          },
+          "trials/yambda_n1024_sa_101/generator-best.pt": {
+            "size_bytes": 12593393,
+            "sha256": "78771a4106dc2f88c450d96baa2066b22a10649e98ba6233776afd3739071904"
+          },
+          "trials/yambda_n1024_swa_101/generator-best.pt": {
+            "size_bytes": 12593393,
+            "sha256": "8eaba859e464191ce879d7c427dacf4a8383f3c4ac8005e365e161d5c1d495fa"
+          }
+        }
+      },
+      {
+        "kernel": "carasik/rhpr-d4-yambda-history-512-768-resume",
+        "git_sha": "3a4fc9abe2d9bc00359d6ca47eafb1cf73d5870e",
+        "files": {
+          "run-manifest.json": {
+            "size_bytes": 12988,
+            "sha256": "d55ca2c2640e91ba2586b1a5e37ac2bc71f75ddaf1bb8152bc3b89e1c7f09fb8"
+          },
+          "suite-results.json": {
+            "size_bytes": 5079,
+            "sha256": "7c01ff74dc71ed02119855b026c088e898135923d24f690602544d65c3cba42c"
+          },
+          "trials/yambda_n768_sa_101/generator-best.pt": {
+            "size_bytes": 12595633,
+            "sha256": "63ca4c74c4810e1ac6aff1f950d75c1c18450f45169fb42f189b48741fc37ec5"
+          }
+        }
+      },
+      {
+        "kernel": "carasik/rhpr-d4-yambda-history-windows-capstone",
+        "git_sha": "699580d43f25c58167891785fadbf7747c54dc74",
+        "files": {
+          "run-manifest.json": {
+            "size_bytes": 16546,
+            "sha256": "2a8146b2e123cd2d82aa73520c747a64eb4dabb8f49084f42996fbcbecb8c35b"
+          },
+          "suite-results.json": {
+            "size_bytes": 7584,
+            "sha256": "9220bdd61fef7aa9658290f77ea895eb36ce038621762c2987e8073cc8466d25"
+          },
+          "trials/yambda_n512_sa_101/generator-best.pt": {
+            "size_bytes": 12597937,
+            "sha256": "edf92e1a67bf5ca43d797ffafb87c3efeddb3d76e1524cf3c50aeba581b58d64"
+          },
+          "trials/yambda_n512_swa_101/generator-best.pt": {
+            "size_bytes": 12595633,
+            "sha256": "8b5372d4d488e0b6ece50902af4076829fc85c330e08fa883c24f2a62e5afe88"
+          },
+          "trials/yambda_n768_swa_101/generator-best.pt": {
+            "size_bytes": 12595633,
+            "sha256": "31d116fd620ee16e983f6e5743cf6d526aa5cb14368137ccf7e65dd0ca912a6c"
+          }
+        }
+      }
+    ],
+    "batch_sizes": [
+      1,
+      16
+    ],
+    "warmup": 10,
+    "iterations": 50,
+    "stage_iterations": 5
+  }
+}
