@@ -93,12 +93,13 @@ class RunnerTest(unittest.TestCase):
                 and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id
-                in {"EMBEDDED_PACKAGE", "EXPERIMENT_CONFIG", "GIT_SHA"}
+                in {"EMBEDDED_PACKAGE", "EXPERIMENT_CONFIG", "GIT_SHA", "PACKAGE_COMPRESSION"}
             }
             self.assertEqual(json.loads(assignments["EXPERIMENT_CONFIG"])["seed"], 42)
             self.assertEqual(assignments["GIT_SHA"], "test-revision")
-            import zlib
-            package = zlib.decompress(base64.b64decode(assignments["EMBEDDED_PACKAGE"]))
+            import lzma, zlib
+            codec = {"lzma": lzma, "zlib": zlib}[assignments["PACKAGE_COMPRESSION"]]
+            package = codec.decompress(base64.b64decode(assignments["EMBEDDED_PACKAGE"]))
             with zipfile.ZipFile(io.BytesIO(package)) as archive:
                 self.assertIn("rhpr/runner.py", archive.namelist())
                 self.assertIn("rhpr/sasrec/model.py", archive.namelist())
